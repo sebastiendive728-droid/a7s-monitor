@@ -7,9 +7,9 @@
 <key>CFBundleExecutable</key><string>a7s-monitor</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>3.1</string>
+<key>CFBundleShortVersionString</key><string>3.2</string>
 <key>CFBundleVersion</key><string>3</string>
-<key>LSMinimumSystemVersion</key><string>13.1</string>
+<key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSRemovableVolumesUsageDescription</key><string>A7S Monitor copies photos and videos from memory cards into its library.</string>

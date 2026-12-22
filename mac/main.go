@@ -33,7 +33,7 @@ import (
 
 const port = 8737
 
-const version = "3.1"
+const version = "3.2"
 
 // feed holds the newest picture and wakes whoever is waiting for the next one.
 type feed struct {

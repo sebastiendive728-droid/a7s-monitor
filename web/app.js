@@ -1,6 +1,6 @@
 (async function () {
 'use strict';
-const $ = s => document.querySelector(s), { WifiCamera, PtpCamera, CanonCamera, CardReader, Steady, sleep } = Core, VERSION = '3.1';
+const $ = s => document.querySelector(s), { WifiCamera, PtpCamera, CanonCamera, CardReader, Steady, sleep } = Core, VERSION = '3.2';
 const el = (tag, props = {}, ...kids) => { const e = document.createElement(tag); for (const k in props) k in e && k !== 'list' ? e[k] = props[k] : e.setAttribute(k, props[k]); e.append(...kids.filter(x => x != null)); return e; };
 
 /* ---------------------------------------------------------------- host --
@@ -25,6 +25,7 @@ const host = {
 let info = { kind: 'mac', links: [], mediaKey: '' }, stopped = false;
 try { info = await (await api('info')).json(); } catch (e) { stopped = true; }
 const web = info.kind === 'web', MACAPP = 'A7S-Monitor-Mac.zip', REPO = 'https://github.com/sebastiendive728-droid/a7s-monitor';
+const apple = /iPhone|iPad|iPod/.test(navigator.userAgent) || /Mac/.test(navigator.platform) && navigator.maxTouchPoints > 1, handheld = web && (apple || /Android/.test(navigator.userAgent)), thing = /iPhone/.test(navigator.userAgent) ? 'iPhone' : apple ? 'iPad' : 'phone';
 const ios = info.kind === 'ios', viewer = !!info.viewer || OUT, control = !viewer; // a viewer shows what the Mac is showing
 if (OUT) document.body.classList.add('out');
 
@@ -355,10 +356,11 @@ const sizeText = n => n > 1e9 ? (n / 1e9).toFixed(1) + ' GB' : n > 1e6 ? Math.ro
 let cardT;
 async function openLibrary(name) { $('#library').hidden = false; libTools(); await fillLibrary(); if (control) watchCards(); if (name) { const i = items.find(x => x.name === name); if (i) openItem(i); } }
 let items = [], kind = 'all';
+const pickFile = (more, then) => { const i = el('input', { type: 'file', multiple: true, ...more }); if (more.webkitdirectory) i.webkitdirectory = true; i.onchange = () => { if (then) then(); addFiles([...i.files]); }; i.click(); };
+const PICK = { accept: 'image/*,video/*,.arw,.mts,.m2ts' };
 function libTools() {
-  const pickFile = more => { const i = el('input', { type: 'file', multiple: true, ...more }); if (more.webkitdirectory) i.webkitdirectory = true; i.onchange = () => addFiles([...i.files]); i.click(); };
   $('#libbar').replaceChildren(...[['all', 'All'], ['photo', 'Photos'], ['video', 'Videos']].map(([k, n]) => chip(n, kind === k, () => { kind = k; libTools(); fillLibrary(); })), el('i', { className: 'gap' }),
-    ...(control ? [chip('Receive from camera', false, () => receiveSheet())] : []), ...(web ? [chip('Add from card', false, () => pickFile({ webkitdirectory: true })), chip('Add files', false, () => pickFile({ accept: 'image/*,video/*,.arw,.mts,.m2ts' }))] : []), ...(control && !ios && info.usb ? [chip('Copy from camera (USB)', false, cameraCard)] : []));
+    ...(control ? [chip(handheld ? 'Get A7S clips' : 'Receive from camera', false, () => receiveSheet())] : []), ...(web ? [handheld ? null : chip('Add from card', false, () => pickFile({ webkitdirectory: true })), chip(handheld ? 'Add clips' : 'Add files', false, () => pickFile(PICK))].filter(Boolean) : []), ...(control && !ios && info.usb ? [chip('Copy from camera (USB)', false, cameraCard)] : []));
 }
 async function addFiles(list) {
   const good = list.filter(f => /\.(jpe?g|png|arw|hif|heic|mp4|mov|mts|m2ts|webm)$/i.test(f.name) && !/THMBNL|\/\./.test(f.webkitRelativePath || '')), box = $('#card'); if (!good.length) { box.replaceChildren(el('p', {}, 'No photos or videos in there. Choose the whole memory card.')); return; }
@@ -398,12 +400,13 @@ async function fillLibrary() {
 }
 function openItem(i) {
   if (ios) return api('media', { name: i.name, do: 'open' }).catch(e => toast(e.message));
+  let ready = null; if (handheld) fetch(murl(i.name)).then(r => r.blob()).then(b => ready = b).catch(() => {}); // sharing must follow the tap at once
   const v = $('#viewer'), src = murl(i.name), shown = i.kind === 'video' ? el('video', { src, controls: true, autoplay: true, playsInline: true }) : i.kind === 'raw' || /hei|hif/i.test(i.name) ? el('img', { src: murl(i.name, { do: 'thumb', t: i.time }), alt: i.name }) : el('img', { src, alt: i.name });
   const body = el('div', { className: 'body' }, shown), post = d => api('media', { name: i.name, do: d }, { method: 'POST' });
   shown.onerror = () => body.replaceChildren(el('p', {}, control && !web && i.kind !== 'video' ? 'This format opens in its own app. Choose Open.' : i.kind === 'video' ? 'This format can’t play here. Convert it to MP4 to watch it.' : 'This format can’t be shown here. Choose Download.'));
   const say = el('span', {}, `${i.name}  ${sizeText(i.size)}`), close = () => { v.hidden = true; v.replaceChildren(); };
   let sure = false; const del = chip('Delete', false, async () => { if (!sure) { sure = true; del.textContent = web ? 'Delete for good?' : 'Move to Trash?'; return; } try { await post('delete'); close(); fillLibrary(); } catch (e) { say.textContent = e.message; } });
-  v.replaceChildren(el('div', { className: 'bar' }, say, ...(i.kind === 'video' && control ? [chip('Convert', false, () => convertSheet(i))] : []), ...(control && !web && i.kind === 'video' ? [chip('Resolve', false, () => post('resolve').then(() => say.textContent = 'Drag the file from Finder into Resolve’s Media page.').catch(e => say.textContent = e.message))] : []), ...(control && !web ? [chip('Open', false, () => post('open').catch(e => say.textContent = e.message)), chip('Show in Finder', false, () => post('show').catch(e => say.textContent = e.message)), del] : [el('a', { className: 'chip', href: src, download: i.name, style: 'display:grid;place-items:center;color:inherit;text-decoration:none' }, 'Download'), web ? del : null].filter(Boolean)), chip('Close', false, close)), body); v.hidden = false;
+  v.replaceChildren(el('div', { className: 'bar' }, say, ...(i.kind === 'video' && control ? [chip('Convert', false, () => convertSheet(i))] : []), ...(control && !web && i.kind === 'video' ? [chip('Resolve', false, () => post('resolve').then(() => say.textContent = 'Drag the file from Finder into Resolve’s Media page.').catch(e => say.textContent = e.message))] : []), ...(control && !web ? [chip('Open', false, () => post('open').catch(e => say.textContent = e.message)), chip('Show in Finder', false, () => post('show').catch(e => say.textContent = e.message)), del] : [handheld && navigator.canShare ? chip('Save', true, async () => { try { const f = new File([ready || await (await fetch(src)).blob()], i.name, { type: ready ? ready.type : '' }); if (!navigator.canShare({ files: [f] })) throw new Error('This format can’t be saved from here. Use Download.'); await navigator.share({ files: [f] }); } catch (e) { if (e.name !== 'AbortError') say.textContent = /Use Download/.test(e.message) ? e.message : 'Tap Save once more.'; } }) : null, el('a', { className: 'chip', href: src, download: i.name, style: 'display:grid;place-items:center;color:inherit;text-decoration:none' }, 'Download'), web ? del : null].filter(Boolean)), chip('Close', false, close)), body); v.hidden = false;
 }
 async function watchCards() {
   clearTimeout(cardT); const box = $('#card'); if ($('#library').hidden) return; let wait = 3000;
@@ -445,6 +448,9 @@ function rxPaint() {
   $('#rxdo').replaceChildren(...(rx.phase === 'choose' ? [rx.day && rx.day < rx.new ? chip(`Copy the last day’s ${rx.day}`, true, go('day')) : null, chip(`Copy all ${rx.new}`, !rx.day || rx.day === rx.new, go('all'))] : rx.phase === 'done' && rx.total ? [chip('Show in Media', true, () => { closeSheet(); openLibrary(rx.last); })] : []).filter(Boolean));
 }
 function receiveSheet(way) {
+  if (handheld) return open(head('Get A7S clips'), el('p', {}, `Full-quality clips from your A7S, at 1440 × 1080. ${apple ? 'Safari' : 'The browser'} can’t receive them from the camera itself, so Sony’s free app does that step.`),
+    el('ol', {}, li('Before shooting, on the camera: ', path('File Format, MP4'), ' and ', path('Record Setting, 1440x1080 12M'), '.'), li('Install Sony’s free ', el('a', { href: apple ? 'https://apps.apple.com/app/id489191124' : 'https://play.google.com/store/apps/details?id=com.sony.playmemories.mobile', target: '_blank', rel: 'noopener', style: 'color:var(--on)' }, 'Imaging Edge Mobile'), `. It supports the A7S.`), li('On the camera: ', path('MENU, Wireless, Send to Smartphone, Select on This Device'), '. Pick your clips, then receive them in Sony’s app.'), li('Come back here and add them.')),
+    el('button', { className: 'go', onclick: () => pickFile(PICK, () => { closeSheet(); openLibrary(); }) }, 'Add clips'));
   if (web) return open(head('Receive from camera'), el('p', {}, 'After shooting, a Sony can send its original clips and photos over Wi-Fi, with Send to Smartphone and Send to Computer. Browsers block websites from receiving them, so this part needs the Mac or iPhone app. Everything it receives lands in its own Media.'),
     el('div', { className: 'chips' }, chip('Get the app', true, () => { closeSheet(); $('#library').hidden = true; $('#start').hidden = false; home(); appSteps(); })), el('h3', {}, 'On this website'), el('p', {}, 'You can still get the originals with a cable or the memory card: open Media, then choose ' + (info.usb ? 'Copy from camera (USB) or ' : '') + 'Add from card.'));
   rxWay = ios ? 'phone' : typeof way === 'string' && way || rxWay || 'phone'; const pc = rxWay === 'computer', dev = ios ? 'device' : 'Mac';
@@ -617,7 +623,12 @@ function home() {
   looking++; $('#lead').textContent = cams.length ? 'Add another camera.' : 'Connect a camera.'; $('#steps').hidden = true; $('#choices').hidden = false; $('#found').hidden = false; $('#found').replaceChildren();
   const phone = web && !navigator.usb;
   $('#choices').replaceChildren(
-    ...(web ? [pick(phone ? 'This device’s camera' : 'HDMI or webcam', phone ? 'Use the camera in this phone or tablet' : 'Any camera, through a capture card or as a webcam', cableSteps),
+    ...(handheld ? [pick(`This ${thing}’s camera`, 'Zebras, peaking, looks and recording, right here', async e => { const b = e.currentTarget; b.disabled = true; try { await ownCamera(); looking++; } catch (x) { $('#lead').textContent = why(x); } b.disabled = false; }),
+      navigator.usb ? pick('USB cable, full control', 'Sony. Picture, shutter, iris, ISO, record and photos', usbSteps) : null,
+      pick('Get A7S clips', 'Bring in full-quality clips after shooting', () => receiveSheet()),
+      pick('A7S live picture', 'Through your Mac, shown here', appSteps),
+      pick('Media', 'Photos and recordings', () => openLibrary(), true),
+      pick('Try it without a camera', 'A test scene with every tool working', startDemo, true), cams.length ? el('button', { className: 'plain', onclick: back }, 'Back to monitor') : null] : web ? [pick(phone ? 'This device’s camera' : 'HDMI or webcam', phone ? 'Use the camera in this phone or tablet' : 'Any camera, through a capture card or as a webcam', cableSteps),
       phone ? null : pick('USB cable, full control', 'Sony, in Chrome or Edge. Picture, shutter, iris, ISO, record and photos', usbSteps),
       pick('Try it without a camera', 'A test scene with every tool working', startDemo),
       pick('Media', 'Photos and recordings', () => openLibrary(), true),
@@ -665,6 +676,7 @@ function why(e) {
   return m;
 }
 function appSteps() {
+  if (handheld) { const url = location.href.split(/[?#]/)[0]; return steps(`A7S live on this ${thing}`, [li('Your Mac connects to the camera, and this ', thing, ' shows the picture in ', apple ? 'Safari' : 'the browser', '. Nothing to install here.'), li('On your Mac, open this website, choose ', path('Camera on Wi-Fi?'), ' and download the Mac app.'), li('Connect the A7S in the Mac app. A USB cable is easiest, because the Mac stays on your own Wi-Fi.'), li('In the Mac app, open ', path('Menu, Share'), ` and scan the code with this ${thing}. Both must be on the same Wi-Fi.`)], 'Send this website to my Mac', async () => { try { if (navigator.share) await navigator.share({ url }); else { await navigator.clipboard.writeText(url); toast('Address copied.'); } } catch (e) { if (e.name !== 'AbortError') throw e; } }); }
   steps('Get the app', [li(el('b', {}, 'Mac: '), 'download it, unzip it and open it. macOS blocks it the first time: open System Settings, Privacy & Security, scroll down and choose Open Anyway. It needs a Mac with Apple silicon.'), li(el('b', {}, 'iPhone: '), 'the app has to be built and signed with your own Apple ID. The project page explains how. Until then, your iPhone can watch through the Mac app.')], 'Download for Mac', async () => { location.href = MACAPP; }, el('p', {}, el('a', { href: REPO, target: '_blank', rel: 'noopener', style: 'color:var(--on)' }, 'Project page on GitHub')));
 }
 function wifiSteps() {
@@ -686,6 +698,11 @@ function ipSteps(addr) {
 function canonSteps() {
   const a = el('input', { className: 'field', placeholder: 'Address on the camera, such as 192.168.1.2:8080', 'aria-label': 'Camera address', autocomplete: 'off' });
   steps('Canon over Wi-Fi', [li('Camera Control API has to be switched on once with Canon’s free activation tool, from their developer programme.'), li('On the camera, open the Wi-Fi menu, choose ', path('Camera Control API'), ' and connect to the same network as this ', ios ? 'device.' : 'Mac.'), li('Enter the address shown on the camera.')], 'Connect', async () => { const m = /^(?:http:\/\/)?(\d+\.\d+\.\d+\.\d+)(?::(\d+))?/.exec(a.value.trim()); if (!m) throw new Error('Enter the address shown on the camera.'); await connectCanon(`http://${m[1]}:${m[2] || 8080}/ccapi`, 'Canon'); }, a);
+}
+async function ownCamera() { // the main camera on the back, in one tap
+  if (!navigator.mediaDevices) throw new Error('This browser can’t use cameras. Open this page in Safari or Chrome.');
+  const st = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } }), id = st.getVideoTracks()[0].getSettings().deviceId; st.getTracks().forEach(t => t.stop());
+  await connectCable(id, thing);
 }
 async function cableSteps() {
   const sel = el('select', { 'aria-label': 'Video source' }), hint = el('p', {});
@@ -766,7 +783,7 @@ async function shareSheet() {
   const tick = (k, t) => el('label', { className: 'tick' }, el('input', { type: 'checkbox', checked: S[k], onchange: e => { S[k] = e.target.checked; save(); publish(); } }), t);
   kids.push(el('h3', {}, 'Webcam'), el('p', {}, 'Use this camera, with your look, in Zoom, Meet, Teams or a stream.'), web ? el('ol', {}, li('Open the clean window. Keep this one open too.'), li('In your call, share that window. Or in OBS (free), add it as a Window Capture and press Start Virtual Camera.')) : el('ol', {}, li('In OBS (free), add a Browser source with this address, 1920 by 1080:'), li('Press Start Virtual Camera.'), li('Choose OBS Virtual Camera in your call.')), web ? null : el('code', {}, out), tick('outFill', 'Fill the 16:9 frame'), tick('outFlip', 'Mirror'),
     el('div', { className: 'chips' }, web ? null : chip('Copy address', false, async e => { try { await navigator.clipboard.writeText(out); e.target.textContent = 'Copied'; } catch (x) { e.target.textContent = 'Select it above to copy'; } }), chip('Open clean window', false, () => window.open(out, 'a7s-out', 'width=1280,height=720'))));
-  if (web) return open(...kids, el('h3', {}, 'Phone or tablet'), el('p', {}, 'Watching this camera from your phone needs the Mac app.'), el('div', { className: 'chips' }, chip('Get the app', false, () => { closeSheet(); $('#start').hidden = false; home(); appSteps(); })));
+  if (web) return open(...kids, el('h3', {}, 'Phone or tablet'), el('p', {}, 'Watching this camera from your phone needs the Mac app.'), el('div', { className: 'chips' }, chip(handheld ? 'Show me how' : 'Get the app', false, () => { closeSheet(); $('#start').hidden = false; home(); appSteps(); })));
   kids.push(el('h3', {}, 'Phone or tablet'));
   if (!u) kids.push(el('p', {}, 'This Mac is not on a network that a phone can join.')); else {
     const q = qrcode(0, 'M'); q.addData(u); q.make(); const box = el('div', { id: 'qr' }); box.innerHTML = q.createSvgTag({ cellSize: 4, margin: 0, scalable: true });

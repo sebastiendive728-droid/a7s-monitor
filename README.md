@@ -18,6 +18,8 @@ The website does HDMI and webcams in any modern browser, and USB control of Sony
 
 Over USB and Wi-Fi a camera gives the monitor only a small picture (640 × 360 on the A7S). Full-quality clips are recorded by the camera and brought in afterwards: see below, or from a memory card, or from a camera plugged in as a drive (Mac) or as MTP (website, iPhone).
 
+On an iPhone, open the website in Safari: it uses the phone's own camera, keeps and plays clips, and saves them to Photos. Safari cannot connect to a Sony by itself, so A7S clips come in through Sony's Imaging Edge Mobile, and the live A7S picture through the Mac app's Share page.
+
 ## Full-quality clips over Wi-Fi, after shooting
 
 The Mac app receives what Sony cameras send with their own menu items. Open Receive from camera in Media. The website cannot do this, because browsers block it.
@@ -53,6 +55,6 @@ Without Xcode: push this folder to GitHub. The included workflow builds `A7SMoni
 
 ## For developers
 
-`web/` is the interface used everywhere. `site/` adds what the website needs, and `site/build.sh` assembles it into `docs/`, which GitHub Pages serves. `mac/` is the Go helper (`mac/build.sh`). Tests: `node --test test/core.test.js`, `go test ./mac`, `python3 test/site.py` (from `test/`), `python3 receive.py` (Send to Smartphone and Send to Computer), then `go build -o out/linux ./mac && cd test && python3 e2e.py`.
+`web/` is the interface used everywhere. `site/` adds what the website needs, and `site/build.sh` assembles it into `docs/`, which GitHub Pages serves. `mac/` is the Go helper (`mac/build.sh`). Tests: `node --test test/core.test.js`, `go test ./mac`, `python3 test/site.py` (from `test/`), `python3 iphone.py`, `python3 receive.py` (Send to Smartphone and Send to Computer), then `go build -o out/linux ./mac && cd test && python3 e2e.py`.
 
 Protocol notes: libgphoto2, Knallli/alpha2go, ImagingEdge4Linux, airmtp and sony-pm-alt. Libraries: FFmpeg via ffmpeg.wasm (GPL-2.0-or-later), web-noise-suppressor with GTCRN and RNNoise (MIT, BSD), purego (Apache 2.0), libusb (LGPL 2.1, unmodified, in the Mac app's Frameworks folder), golang.org/x/crypto (BSD), qrcode-generator by Kazuhiko Arase (MIT).
