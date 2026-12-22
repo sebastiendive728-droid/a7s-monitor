@@ -11,6 +11,7 @@ final class Bridge: NSObject, WKURLSchemeHandler, WKScriptMessageHandler, WKUIDe
     private let usb = USBPort()
     private let library = Library(FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0])
     private let files = DispatchQueue(label: "files")
+    private lazy var receiver = Receiver(library, session)
     private var showing: URL?
     private var open = Set<ObjectIdentifier>()
     private let session: URLSession = {
@@ -191,6 +192,9 @@ final class Bridge: NSObject, WKURLSchemeHandler, WKScriptMessageHandler, WKUIDe
             if let key = query["path"], !key.isEmpty { usb.copy(key, todayOnly: query["since"] == "today", library) }
             let c = usb.copying
             json(["busy": c.busy, "done": c.done, "total": c.total, "error": c.error])
+        case "receive": // files the camera sends after shooting
+            if let what = query["copy"], !what.isEmpty { receiver.choose(what) }
+            json(receiver.status())
         case "media":
             media(query, reply, fail, done)
         default:

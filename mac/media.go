@@ -136,7 +136,7 @@ func (s *server) serveMedia(w http.ResponseWriter, r *http.Request, phone bool, 
 		for _, e := range es {
 			k := kinds[strings.ToLower(filepath.Ext(e.Name()))]
 			if i, err := e.Info(); err == nil && k != "" && i.Mode().IsRegular() && !strings.HasPrefix(e.Name(), ".") {
-				out = append(out, item{e.Name(), k, i.Size(), i.ModTime().UnixMilli()})
+				out = append(out, item{e.Name(), k, i.Size(), max(i.ModTime().UnixMilli(), s.receivedAt(e.Name()))})
 			}
 		}
 		sort.Slice(out, func(a, b int) bool { return out[a].Time > out[b].Time })
@@ -268,8 +268,8 @@ type cardFile struct {
 	mod        time.Time
 }
 
-// newFiles lists photos and videos on a card that the library does not have yet.
-func (s *server) newFiles(root string) []cardFile {
+// have answers whether a camera file is already in the library, by type, size and time.
+func (s *server) have() func(ext string, size int64, t time.Time) bool {
 	have := map[string]bool{}
 	es, _ := os.ReadDir(s.media)
 	id := func(ext string, size int64, t time.Time) string {
@@ -282,6 +282,12 @@ func (s *server) newFiles(root string) []cardFile {
 			}
 		}
 	}
+	return func(ext string, size int64, t time.Time) bool { return have[id(ext, size, t)] }
+}
+
+// newFiles lists photos and videos on a card that the library does not have yet.
+func (s *server) newFiles(root string) []cardFile {
+	have := s.have()
 	var out []cardFile
 	for _, d := range []string{"DCIM", "PRIVATE/M4ROOT/CLIP", "PRIVATE/AVCHD/BDMV/STREAM", "MP_ROOT", "CLIP", "CONTENTS", "PRIVATE/XDROOT/Clip", "XDROOT/Clip"} {
 		filepath.WalkDir(filepath.Join(root, d), func(p string, e os.DirEntry, err error) error {
@@ -292,7 +298,7 @@ func (s *server) newFiles(root string) []cardFile {
 			if err != nil {
 				return nil
 			}
-			if i, err := e.Info(); err == nil && i.Mode().IsRegular() && !have[id(filepath.Ext(n), i.Size(), i.ModTime())] {
+			if i, err := e.Info(); err == nil && i.Mode().IsRegular() && !have(filepath.Ext(n), i.Size(), i.ModTime()) {
 				out = append(out, cardFile{p, n, i.Size(), i.ModTime()})
 			}
 			return nil

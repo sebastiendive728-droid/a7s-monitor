@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -81,6 +82,7 @@ type ptpip struct {
 	ssh      *ssh.Client
 	dead     error
 	name     string
+	addr     string
 }
 
 func packet(kind uint32, body []byte) []byte {
@@ -106,7 +108,7 @@ func readPacket(r io.Reader) (uint32, []byte, error) {
 func fingerprint(k ssh.PublicKey) string { return ssh.FingerprintSHA256(k) }
 
 func dialPTPIP(addr, user, pass, print, seed string) (transport, error) {
-	p := &ptpip{}
+	p := &ptpip{addr: addr}
 	d := net.Dialer{Timeout: 5 * time.Second}
 	dial := func() (net.Conn, error) {
 		return d.DialContext(context.Background(), "tcp", net.JoinHostPort(addr, "15740"))
@@ -154,53 +156,64 @@ func dialPTPIP(addr, user, pass, print, seed string) (transport, error) {
 	}
 	// The camera remembers this ID when it is paired, so it must stay the same.
 	id := sha256.Sum256([]byte("a7s-monitor" + seed))
-	body := append([]byte{}, id[:16]...)
+	// The first time, someone has to press OK on the camera.
+	if err = p.hello(dial, id[:16], 40*time.Second); err != nil {
+		p.close()
+		if err == errRefused {
+			err = errors.New("The camera refused the connection. On the camera, open Network, PC Remote Function, Pairing, then try again.")
+		}
+		return nil, err
+	}
+	return p, nil
+}
+
+var errRefused = errors.New("refused") // the camera answered, and does not know this ID
+
+// hello introduces this Mac on an open command connection, adds the event connection and opens a session.
+func (p *ptpip) hello(dial func() (net.Conn, error), id []byte, wait time.Duration) error {
+	body := append([]byte{}, id...)
 	for _, c := range "A7S Monitor\x00" {
 		body = append(body, byte(c), 0)
 	}
 	body = append(body, 0, 0, 1, 0)
 	p.cmd.Write(packet(1, body))
-	// The first time, someone has to press OK on the camera.
-	p.deadline(p.cmd, 40*time.Second)
+	p.deadline(p.cmd, wait)
 	kind, ack, err := readPacket(p.cmd)
+	if e, ok := err.(net.Error); ok && e.Timeout() {
+		return errors.New("The camera did not answer. Try again.")
+	}
 	if err != nil || kind != 2 || len(ack) < 4 {
-		p.close()
-		return nil, errors.New("The camera refused the connection. On the camera, open Network, PC Remote Function, Pairing, then try again.")
+		return errRefused
 	}
 	for i := 20; i+1 < len(ack) && (ack[i] != 0 || ack[i+1] != 0); i += 2 { // the camera's own name
 		p.name += string(rune(binary.LittleEndian.Uint16(ack[i:])))
 	}
+	gone := errors.New("The camera closed the connection. Try again.")
 	if p.evt, err = dial(); err != nil {
-		p.close()
-		return nil, errors.New("The camera closed the connection. Try again.")
+		return gone
 	}
 	p.evt.Write(packet(3, ack[:4]))
 	p.deadline(p.evt, 10*time.Second)
 	if kind, _, err = readPacket(p.evt); err != nil || kind != 4 {
-		p.close()
-		return nil, errors.New("The camera closed the connection. Try again.")
+		return gone
 	}
 	p.evt.SetDeadline(time.Time{})
-	go func() { // events are not needed, but the camera checks that someone listens
+	go func(c net.Conn) { // events are not needed, but the camera checks that someone listens
 		for {
-			k, _, err := readPacket(p.evt)
+			k, _, err := readPacket(c)
 			if err != nil {
 				return
 			}
 			if k == 13 {
-				p.evt.Write(packet(14, nil))
+				c.Write(packet(14, nil))
 			}
 		}
-	}()
+	}(p.evt)
 	rc, _, err := p.send(0x1002, []uint32{1}, nil)
 	if err == nil && rc != 0x2001 && rc != 0x201e {
 		err = fmt.Errorf("The camera refused the connection (0x%x).", rc)
 	}
-	if err != nil {
-		p.close()
-		return nil, err
-	}
-	return p, nil
+	return err
 }
 
 // SSH channels have no deadlines, so a stuck camera is cut off instead.
@@ -227,6 +240,30 @@ func (p *ptpip) send(code uint16, params []uint32, out []byte) (uint16, []byte, 
 }
 
 func (p *ptpip) exchange(code uint16, params []uint32, out []byte) (uint16, []byte, error) {
+	var data bytes.Buffer
+	rc, err := p.talk(p.cmd, code, params, out, &data)
+	return rc, data.Bytes(), err
+}
+
+// fetch writes what the camera sends straight to w, however large. The time limit is per piece, not for the whole.
+func (p *ptpip) fetch(code uint16, params []uint32, w io.Writer) (uint16, error) {
+	rc, err := p.talk(patient{p}, code, params, nil, w)
+	if err != nil {
+		p.dead = errors.New("The camera stopped answering")
+		p.close()
+		return 0, p.dead
+	}
+	return rc, nil
+}
+
+type patient struct{ p *ptpip }
+
+func (r patient) Read(b []byte) (int, error) {
+	r.p.deadline(r.p.cmd, 20*time.Second)
+	return r.p.cmd.Read(b)
+}
+
+func (p *ptpip) talk(in io.Reader, code uint16, params []uint32, out []byte, w io.Writer) (uint16, error) {
 	le := binary.LittleEndian
 	p.tid++
 	phase := uint32(1)
@@ -246,30 +283,39 @@ func (p *ptpip) exchange(code uint16, params []uint32, out []byte) (uint16, []by
 		msg = append(msg, packet(12, append(append([]byte{}, t...), out...))...)
 	}
 	if _, err := p.cmd.Write(msg); err != nil {
-		return 0, nil, err
+		return 0, err
 	}
-	var data []byte
+	h := make([]byte, 12)
 	for {
-		k, body, err := readPacket(p.cmd)
-		if err != nil {
-			return 0, nil, err
+		if _, err := io.ReadFull(in, h[:8]); err != nil {
+			return 0, err
+		}
+		n, k := int64(le.Uint32(h))-8, le.Uint32(h[4:])
+		if n < 0 {
+			return 0, errors.New("bad packet")
+		}
+		if (k == 10 || k == 12) && n >= 4 { // file contents, after the number of the request
+			if _, err := io.ReadFull(in, h[8:]); err != nil {
+				return 0, err
+			}
+			if _, err := io.CopyN(w, in, n-4); err != nil {
+				return 0, err
+			}
+			continue
+		}
+		if n > 1<<16 {
+			return 0, errors.New("bad packet")
+		}
+		body := make([]byte, n)
+		if _, err := io.ReadFull(in, body); err != nil {
+			return 0, err
 		}
 		switch k {
-		case 9:
-			if len(body) >= 12 {
-				if n := le.Uint64(body[4:]); n < 1<<30 {
-					data = make([]byte, 0, n)
-				}
-			}
-		case 10, 12:
-			if len(body) >= 4 {
-				data = append(data, body[4:]...)
-			}
 		case 7:
 			if len(body) < 6 {
-				return 0, nil, errors.New("short reply")
+				return 0, errors.New("short reply")
 			}
-			return le.Uint16(body), data, nil
+			return le.Uint16(body), nil
 		case 13:
 			p.cmd.Write(packet(14, nil))
 		}

@@ -33,7 +33,7 @@ import (
 
 const port = 8737
 
-const version = "3.0"
+const version = "3.1"
 
 // feed holds the newest picture and wakes whoever is waiting for the next one.
 type feed struct {
@@ -96,6 +96,7 @@ type server struct {
 	cmds   chan json.RawMessage
 	media  string // library folder
 	card   job
+	rx     receiver
 	quit   chan struct{}
 	once   sync.Once
 	idle   int  // checks since a page on this Mac last called
@@ -351,6 +352,28 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.startImport(q.Get("path"), q.Get("since"))
 		}
 		reply(s.card.status())
+	case "receive": // files a camera sends after shooting
+		if q.Get("wait") != "" {
+			s.rx.mu.Lock()
+			s.rx.hunt = time.Now().Add(8 * time.Second)
+			s.rx.mu.Unlock()
+		}
+		if v := q.Get("copy"); v != "" {
+			s.choose(v)
+		}
+		s.rx.mu.Lock()
+		st := s.rx.st
+		s.rx.mu.Unlock()
+		reply(st)
+	case "pair":
+		if r.Method != "POST" {
+			http.Error(w, "bad request", 400)
+			return
+		}
+		if fail(s.pair(), 503) {
+			return
+		}
+		reply(true)
 	case "frame":
 		after, _ := strconv.Atoi(q.Get("after"))
 		j, n := s.feed(q.Get("sid")).next(r.Context(), after, phone || q.Get("watch") != "")
@@ -528,7 +551,12 @@ func phoneKey(path string) string {
 
 func main() {
 	test := flag.Bool("test", false, "do not open a browser; allow a camera on this machine")
+	pair := flag.String("pair", "", "set up a camera for Send to Computer")
 	flag.Parse()
+	if *pair != "" {
+		fmt.Println("PAIR " + runPair(*pair))
+		return
+	}
 	page := fmt.Sprintf("http://localhost:%d/", port)
 	ln, err := net.Listen("tcp4", fmt.Sprintf(":%d", port))
 	if err != nil { // already running: bring this version's page back, or replace an older one
@@ -564,6 +592,7 @@ func main() {
 	if !*test {
 		openPage(page)
 	}
+	s.startReceiver()
 	go s.wait()
 	mainLoop(s.quit) // Apple's camera framework needs the first thread
 }

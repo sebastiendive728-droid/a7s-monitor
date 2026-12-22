@@ -115,6 +115,7 @@ h1{font-size:30px;line-height:1.15;margin:0 0 4px;font-weight:700;letter-spacing
 .media img,.media video{width:100%;height:100%;object-fit:cover;position:absolute;inset:0}
 .media b{position:absolute;right:6px;bottom:6px;background:#000b;color:#fff;font-size:12px;font-weight:500;padding:1px 7px;border-radius:5px}
 .media small{display:block;font-size:12px;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:4px}
+#rx{background:var(--raise);border-radius:12px;padding:14px 16px;margin:0 0 16px}#rx p{margin:0}#rx .meter{background:var(--bar);margin:12px 0 0}#rx .chips{margin:12px 0 0}#rx .chips:empty{display:none}
 #card:not(:empty){background:var(--bar);border:1px solid var(--line);border-radius:12px;padding:12px 16px;margin-bottom:16px}#card p{margin:0 0 10px}#card .chips{margin:0}
 #viewer{position:fixed;inset:0;z-index:9;background:#000;display:grid;grid-template-rows:auto 1fr;padding:var(--t) var(--r) var(--b) var(--l)}
 #viewer .bar{display:flex;gap:8px;align-items:center;padding:8px 12px;flex-wrap:wrap}#viewer .bar span{flex:1;min-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;color:var(--dim)}

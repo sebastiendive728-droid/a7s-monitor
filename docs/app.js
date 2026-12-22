@@ -1,6 +1,6 @@
 (async function () {
 'use strict';
-const $ = s => document.querySelector(s), { WifiCamera, PtpCamera, CanonCamera, CardReader, Steady, sleep } = Core, VERSION = '3.0';
+const $ = s => document.querySelector(s), { WifiCamera, PtpCamera, CanonCamera, CardReader, Steady, sleep } = Core, VERSION = '3.1';
 const el = (tag, props = {}, ...kids) => { const e = document.createElement(tag); for (const k in props) k in e && k !== 'list' ? e[k] = props[k] : e.setAttribute(k, props[k]); e.append(...kids.filter(x => x != null)); return e; };
 
 /* ---------------------------------------------------------------- host --
@@ -39,7 +39,7 @@ const BUILTIN = [
 ];
 const S = { zebra: false, zebraMode: 'high', zebraLevel: 95, peak: false, peakSens: 2, peakCol: 'red', false: false, scope: false, scopeType: 'wave', guides: false, guide: '2.39', thirds: true, flip: false, gate: false, squeeze: 1, boxes: ['16:9'], look: 'off', looks: [],
   tools: ['zebra', 'peak', 'af', 'zoom', 'scope', 'look', 'audio', 'stab'], strip: ['shutter', 'iris', 'iso', 'ev', 'wb', 'photo', 'record'], side: 'right', af: false, stab: false, rs: false, readout: 60, recRes: 'source', recFmt: 'mp4', recRate: 'high', recLook: false,
-  audio: { wind: false, voice: false, listen: false, volume: 80, sink: '' }, quality: 'mid', proxy: true, auto: true, user: '', prints: {}, outFill: true, outFlip: false };
+  audio: { wind: false, voice: false, listen: false, volume: 80, sink: '' }, quality: 'mid', preview: false, auto: true, user: '', prints: {}, outFill: true, outFlip: false };
 try { const s = native ? window.__store : await (await api('store')).json(); if (s) Object.assign(S, s); } catch (e) { /* first run */ }
 S.gate = false; const STOCK = { tools: [...S.tools], strip: [...S.strip] };
 if (viewer && !OUT) try { // a phone keeps its own tools, plus the Mac's looks
@@ -270,7 +270,7 @@ function expoOpts(k) {
 }
 function changed(s) {
   if (!cams.includes(s)) return; const c = s.cam;
-  if (control && c && S.proxy && s.kind !== 'demo') { if (c.recording && !s.was && !s.rec) startRec(s, 'Preview'); if (!c.recording && s.was && s.rec && s.rec.proxy) s.rec.stop(); }
+  if (control && c && S.preview && s.kind !== 'demo') { if (c.recording && !s.was && !s.rec) startRec(s, 'Preview'); if (!c.recording && s.was && s.rec && s.rec.proxy) s.rec.stop(); }
   s.was = !!(c && c.recording); if (c && c.lost && s.kind !== 'wifi') s.note = 'Connection lost. Disconnect it, then connect again.';
   if (s === active) { if (!toastOn && s.note) $('#msg').textContent = s.note; } paintExpo(); showInfo(); if (grid) layout(); publish();
 }
@@ -327,9 +327,9 @@ async function roll(s) {
   const c = s.cam;
   if (s.remote) return c.record();
   if (c && c.canRecord && !S.gate && s.kind !== 'demo' && !(s.rec && !s.rec.proxy)) {
-    const was = c.recording; const got = await act(c.record()); if (was && got === false && S.auto && !s.told) { s.told = true; toast('The full clip is on the memory card. Plug the camera or card in' + (web ? ' to copy it.' : ' and open Library to copy it.')); } return;
+    const was = c.recording; const got = await act(c.record()); if (was && got === false && S.auto) tell('The full-quality clip is on the camera. Tap to bring it in.', () => receiveSheet()); return;
   }
-  if (s.rec) s.rec.stop(); else startRec(s, S.gate ? 'Open gate' : 'Recording'); changed(s); paintExpo();
+  if (s.rec) s.rec.stop(); else { startRec(s, S.gate ? 'Open gate' : 'Recording'); if (s.h < 1000 && c && s.kind !== 'demo') tell(`Recording the ${s.w} × ${s.h} monitor picture. Tap for full quality.`, () => receiveSheet()); } changed(s); paintExpo();
 }
 async function shoot(s) {
   const c = s.cam; if (s.remote) return c.photo(); if (c && c.canPhoto && s.kind !== 'demo') return act(c.photo());
@@ -358,7 +358,7 @@ let items = [], kind = 'all';
 function libTools() {
   const pickFile = more => { const i = el('input', { type: 'file', multiple: true, ...more }); if (more.webkitdirectory) i.webkitdirectory = true; i.onchange = () => addFiles([...i.files]); i.click(); };
   $('#libbar').replaceChildren(...[['all', 'All'], ['photo', 'Photos'], ['video', 'Videos']].map(([k, n]) => chip(n, kind === k, () => { kind = k; libTools(); fillLibrary(); })), el('i', { className: 'gap' }),
-    ...(web ? [chip('Add from card', false, () => pickFile({ webkitdirectory: true })), chip('Add files', false, () => pickFile({ accept: 'image/*,video/*,.arw,.mts,.m2ts' }))] : []), ...(control && !ios && info.usb ? [chip('Copy from camera (USB)', false, cameraCard)] : []));
+    ...(control ? [chip('Receive from camera', false, () => receiveSheet())] : []), ...(web ? [chip('Add from card', false, () => pickFile({ webkitdirectory: true })), chip('Add files', false, () => pickFile({ accept: 'image/*,video/*,.arw,.mts,.m2ts' }))] : []), ...(control && !ios && info.usb ? [chip('Copy from camera (USB)', false, cameraCard)] : []));
 }
 async function addFiles(list) {
   const good = list.filter(f => /\.(jpe?g|png|arw|hif|heic|mp4|mov|mts|m2ts|webm)$/i.test(f.name) && !/THMBNL|\/\./.test(f.webkitRelativePath || '')), box = $('#card'); if (!good.length) { box.replaceChildren(el('p', {}, 'No photos or videos in there. Choose the whole memory card.')); return; }
@@ -392,7 +392,7 @@ async function fillLibrary() {
     const pic = el('span', {}, i.kind === 'video' ? 'Video' : i.name.split('.').pop().toUpperCase());
     const img = el('img', { loading: 'lazy', alt: '', src: murl(i.name, { do: 'thumb', t: i.time }) });
     img.onerror = () => { img.remove(); if (i.kind === 'photo' && !/hei|hif/i.test(i.name)) pic.append(el('img', { loading: 'lazy', alt: '', src: murl(i.name) })); else if (i.kind === 'video' && !ios && i.size < 3e8) pic.append(el('video', { preload: 'metadata', muted: true, src: murl(i.name) + '#t=0.1' })); };
-    pic.append(img); if (i.kind !== 'photo') pic.append(el('b', {}, i.kind === 'video' ? 'Video' : 'RAW'));
+    pic.append(img); if (i.kind !== 'photo') pic.append(el('b', {}, i.kind === 'raw' ? 'RAW' : / Preview \d{4}-/.test(i.name) ? 'Preview' : 'Video'));
     return el('button', { className: 'media', onclick: () => openItem(i) }, pic, el('small', {}, i.name), el('small', {}, sizeText(i.size)));
   }) : [el('p', { className: 'empty' }, 'Nothing here yet. Photos and recordings land here as you take them.' + (web ? ' They are kept in this browser, so download the ones you want to keep.' : ''))]));
 }
@@ -419,6 +419,43 @@ async function watchCards() {
   cardT = setTimeout(watchCards, wait);
 }
 $('#lib').onclick = () => openLibrary(); $('#libdone').onclick = () => { $('#library').hidden = true; clearTimeout(cardT); };
+
+/* ------------------------------------------------ files sent after shooting --
+   Sony's Send to Smartphone and Send to Computer. The Mac or iPhone app looks for a sending camera all the time. */
+let rx = { phase: '', count: 0 }, rxWay = '', rxOn = false;
+const rxBusy = () => ['connecting', 'copying'].includes(rx.phase);
+function rxText() {
+  const p = rx.size ? Math.min(100, Math.floor(100 * rx.bytes / rx.size)) : 0, n = rx.done, f = k => `${k} ${k === 1 ? 'file' : 'files'}`;
+  return { connecting: `Found ${rx.name}. Connecting.`, copying: rx.file ? `Copying ${Math.min(n + 1, rx.total)} of ${rx.total}: ${rx.file}, ${sizeText(rx.size)}, ${p}%` : `Reading what ${rx.name} has.`,
+    choose: `${rx.name} is connected. ${f(rx.new)} not in your media yet.`, done: rx.total ? `Received ${f(n)} from ${rx.name}.` : `Everything from ${rx.name} is already in your media.`,
+    pair: 'The camera is here, but it is not set up for this Mac yet. Do step 1.', error: rx.error }[rx.phase] || (rxWay === 'computer' ? 'Waiting for a camera in Send to Computer.' : 'Waiting for a camera in Send to Smartphone.');
+}
+async function rxPoll() {
+  const was = rx, sheetUp = !sheet.hidden && $('#rx');
+  try { rx = await (await api('receive', sheetUp ? { wait: 1 } : {})).json(); } catch (e) { return setTimeout(rxPoll, 5000); }
+  if (rxOn && rx.count > was.count) { arrived(rx.last); }
+  const began = rx.count > was.count && !cams.length || rx.phase !== was.phase && ['connecting', 'copying', 'choose', 'pair'].includes(rx.phase) && !['connecting', 'copying'].includes(was.phase) || rx.phase !== was.phase && ['choose', 'pair'].includes(rx.phase);
+  if (rxOn && began && !sheetUp && sheet.hidden && (rx.phase !== 'pair' || !rxOn.pair)) { rxOn = { pair: rx.phase === 'pair' }; receiveSheet(rx.from); }
+  rxOn = rxOn || {}; if ($('#rx')) rxPaint(); setTimeout(rxPoll, rxBusy() ? 500 : 2000);
+}
+function rxPaint() {
+  const box = $('#rx'), key = rx.phase + rx.new; $('#rxsay').textContent = rxText(); $('#rxsay').className = rx.phase === 'error' ? 'err' : '';
+  $('#rxbar').hidden = rx.phase !== 'copying'; $('#rxbar i').style.width = (rx.total ? 100 * Math.min(1, (rx.done + (rx.file && rx.size ? rx.bytes / rx.size : 0)) / rx.total) : 0) + '%';
+  if (box.key === key) return; box.key = key; const go = w => async () => { box.key = ''; await api('receive', { copy: w }).catch(() => {}); };
+  $('#rxdo').replaceChildren(...(rx.phase === 'choose' ? [rx.day && rx.day < rx.new ? chip(`Copy the last day’s ${rx.day}`, true, go('day')) : null, chip(`Copy all ${rx.new}`, !rx.day || rx.day === rx.new, go('all'))] : rx.phase === 'done' && rx.total ? [chip('Show in Media', true, () => { closeSheet(); openLibrary(rx.last); })] : []).filter(Boolean));
+}
+function receiveSheet(way) {
+  if (web) return open(head('Receive from camera'), el('p', {}, 'After shooting, a Sony can send its original clips and photos over Wi-Fi, with Send to Smartphone and Send to Computer. Browsers block websites from receiving them, so this part needs the Mac or iPhone app. Everything it receives lands in its own Media.'),
+    el('div', { className: 'chips' }, chip('Get the app', true, () => { closeSheet(); $('#library').hidden = true; $('#start').hidden = false; home(); appSteps(); })), el('h3', {}, 'On this website'), el('p', {}, 'You can still get the originals with a cable or the memory card: open Media, then choose ' + (info.usb ? 'Copy from camera (USB) or ' : '') + 'Add from card.'));
+  rxWay = ios ? 'phone' : typeof way === 'string' && way || rxWay || 'phone'; const pc = rxWay === 'computer', dev = ios ? 'device' : 'Mac';
+  const say = el('p', { id: 'rxsay', role: 'status' }), set = el('p', { role: 'status' }), pair = chip('Set up this Mac', false, async () => { pair.disabled = true; set.className = ''; set.textContent = 'Enter your Mac password when macOS asks.'; try { await api('pair', {}, { method: 'POST' }); set.textContent = 'Done. The camera now knows this Mac. Unplug it.'; } catch (e) { note(e); set.className = 'err'; set.textContent = e.message; } pair.disabled = false; });
+  open(head('Receive from camera'), ios ? null : el('div', { className: 'chips' }, ...[['phone', 'Send to Smartphone'], ['computer', 'Send to Computer']].map(([k, n]) => chip(n, rxWay === k, () => receiveSheet(k)))),
+    el('div', { id: 'rx' }, say, el('div', { className: 'meter', id: 'rxbar', hidden: true }, el('i', {})), el('div', { id: 'rxdo', className: 'chips' })),
+    pc ? el('ol', {}, li('Once, over USB: on the camera set ', path('MENU, Setup, USB Connection, Mass Storage'), ', plug it into this Mac, then:', el('div', { className: 'chips', style: 'margin:10px 0 4px' }, pair), set), li('Once, on the camera: ', path('MENU, Wireless, Access Point Set.'), ' and join the same Wi-Fi as this Mac.'), li('Each time, without the cable: ', path('MENU, Wireless, Send to Computer'), '. New clips and photos copy by themselves.'))
+      : el('ol', {}, li('On the camera: ', path('MENU, Wireless, Send to Smartphone, Select on This Device'), ' and pick your clips.'), li(`On this ${dev}, join the Wi-Fi network that starts with DIRECT-. The password is on the camera screen.`), li('Come back here. Copying starts by itself.')),
+    el('h3', {}, 'Format'), pc ? el('p', {}, 'Use AVCHD or MP4. Sony says XAVC S clips can stop this transfer; copy those by USB or card. The camera remembers one computer, so this replaces Sony’s own software.') : el('p', {}, 'This sends photos and MP4 clips only. For 1440 × 1080, set ', path('File Format, MP4'), ' and ', path('Record Setting, 1440x1080 12M'), '. To keep XAVC S or AVCHD on the card as well, turn on ', path('Dual Video REC'), '.'));
+  rxPaint();
+}
 
 /* --------------------------------------------------------------- looks -- */
 const sheet = $('#sheet'), panel = $('#sheet .panel');
@@ -591,6 +628,7 @@ function home() {
     pick('Wi-Fi, Canon', 'EOS and PowerShot cameras with Camera Control API', canonSteps),
     ios ? null : pick('HDMI or webcam', 'Any camera, through a capture card or as a webcam', cableSteps),
     pick(cams.some(c => c.kind === 'demo') ? 'Add another test scene' : 'Try it without a camera', 'A test scene with every tool working', startDemo, true),
+    pick('Receive full-quality clips', ios ? 'After shooting, with the camera’s Send to Smartphone' : 'After shooting, with Send to Smartphone or Send to Computer', () => receiveSheet()),
     pick('Media', 'Photos and recordings', () => openLibrary(), true),
     cams.length ? el('button', { className: 'plain', onclick: back }, 'Back to monitor') : ios ? null : el('button', { className: 'plain', onclick: async () => { await api('quit').catch(() => {}); document.body.replaceChildren(el('p', { id: 'lead', style: 'padding:40px;text-align:center' }, 'A7S Monitor has quit. You can close this tab.')); } }, 'Quit A7S Monitor')]).filter(Boolean));
   search(looking);
@@ -686,8 +724,9 @@ async function recSheet() {
   const s = active, chips = (o, cur, fn, dis = () => false) => el('div', { className: 'chips' }, ...Object.entries(o).map(([k, n]) => chip(Array.isArray(n) ? n[0] : n, cur === k, () => { fn(k); save(); recSheet(); }, dis(k) ? { disabled: true } : {}))), cam = el('div', {});
   const [w, h] = s ? recSize(s) : [0, 0], up = s && s.h < h * .9;
   open(head('Recording'), el('h3', {}, 'On the camera'), cam, el('h3', {}, 'In this app'), el('p', {}, s ? `Coming in: ${s.w} × ${s.h}. Recording: ${w} × ${h}.${up ? ' This only enlarges the picture; it adds no detail.' : ''}` : ''),
+    s && s.h < 1000 && s.kind !== 'demo' ? el('p', {}, 'Over USB and Wi-Fi the camera only gives this small monitor picture. For full quality, record on the camera, then bring the clip in.') : null, el('div', { className: 'chips' }, chip('Receive from camera', false, () => receiveSheet())),
     chips(RES, S.recRes, k => { S.recRes = k; if (k === '4k' && S.quality !== 'high') setQuality('high'); if (k === '4k' && S.recFmt === 'avchd') S.recFmt = 'mp4'; }), chips(FMT, S.recFmt, k => { S.recFmt = k; if (k === 'avchd' && S.recRes === '4k') S.recRes = 'h1080'; }, k => k !== 'avchd' && !typeFor(k)), chips(RATE, S.recRate, k => S.recRate = k),
-    tickRow(S.recLook, 'Record with the look applied', on => { S.recLook = on; save(); }), tickRow(S.proxy, 'Keep a preview copy while the camera records', on => { S.proxy = on; save(); }), el('p', {}, 'Stabilize, Skew fix and digital zoom are recorded too. AVCHD goes up to 1080p.'),
+    tickRow(S.recLook, 'Record with the look applied', on => { S.recLook = on; save(); }), tickRow(S.preview, 'Also keep a small preview while the camera records', on => { S.preview = on; save(); }), el('p', {}, 'Stabilize, Skew fix and digital zoom are recorded too. AVCHD goes up to 1080p.'),
     el('h3', {}, '4K from an A7S'), el('p', {}, 'The A7S sends 4K only over HDMI, and only to a recorder that takes 4K. A 4K HDMI capture card counts as one. Set the mode dial to Movie, then MENU, Setup, HDMI 4K Output to 25p, 30p or 24p. Connect the card under HDMI or webcam, pick 4K above and record here.'));
   if (!s || !s.cam || !s.cam.formats || s.remote) return cam.replaceChildren(el('p', {}, 'Change the camera’s own recording format in its menu. This connection can’t.')); cam.replaceChildren(el('p', {}, 'Asking the camera'));
   const list = await s.cam.formats().catch(() => []); if (!list.length) return cam.replaceChildren(el('p', {}, 'This camera does not let an app change its recording format. Set File Format and Record Setting in its menu.'));
@@ -739,5 +778,5 @@ window.__test = { S, audio, paintAll, soundOn, report, setZoom, get zoom() { ret
 if (stopped) { $('#lead').textContent = 'The A7S Monitor app has stopped. Open it again.'; return; }
 if (control && !ios) { setInterval(() => api('info').catch(() => {}), 30000); commands(); publish(); }
 paintTools();
-if (viewer) follow(); else home();
+if (viewer) follow(); else home(); if (control && !web) rxPoll();
 })();

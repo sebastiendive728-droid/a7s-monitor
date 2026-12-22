@@ -111,7 +111,7 @@ func (s *server) knock(ctx context.Context, h string, add func(found)) {
 		}
 		return err == nil
 	}
-	if up("15740") {
+	if !s.rx.sending(h) && up("15740") {
 		add(found{Kind: "ptp", Name: "Sony camera", Addr: h})
 	}
 	if up("8080") {

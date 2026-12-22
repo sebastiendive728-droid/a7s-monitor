@@ -1,5 +1,5 @@
 // Keeps the monitor usable without internet, for example on location.
-const NAME = 'a7s-monitor-3';
+const NAME = 'a7s-monitor-4';
 self.addEventListener('install', e => e.waitUntil(caches.open(NAME).then(c => c.addAll(['./', 'app.css', 'core.js', 'qr.js', 'gl.js', 'host.js', 'audio.js', 'app.js', 'icon.png', 'manifest.json'])).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x !== NAME).map(x => caches.delete(x)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', e => {

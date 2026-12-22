@@ -16,7 +16,15 @@ The website does HDMI and webcams in any modern browser, and USB control of Sony
 | Wi-Fi, Canon | Camera Control API, once activated | Yes | Yes | Yes |
 | HDMI or webcam (Mac) | Anything | No | Photos and recordings of the picture itself | Same |
 
-Whatever the camera, a small preview copy of each recording is kept at once. Full clips can be copied in Library from a memory card, or from a camera plugged in as a drive (Mac) or as MTP (iPhone).
+Over USB and Wi-Fi a camera gives the monitor only a small picture (640 × 360 on the A7S). Full-quality clips are recorded by the camera and brought in afterwards: see below, or from a memory card, or from a camera plugged in as a drive (Mac) or as MTP (website, iPhone).
+
+## Full-quality clips over Wi-Fi, after shooting
+
+The Mac app receives what Sony cameras send with their own menu items. Open Receive from camera in Media. The website cannot do this, because browsers block it.
+
+**Send to Smartphone** (Mac and iPhone app). On the camera: MENU, Wireless, Send to Smartphone, Select on This Device, and pick the clips. Join the camera's DIRECT- network. Copying starts by itself. Sony sends only photos and MP4 this way: on the A7S set File Format to MP4 and Record Setting to 1440x1080 12M, or turn on Dual Video REC to record that next to XAVC S or AVCHD. Raw photos arrive as JPEG.
+
+**Send to Computer** (Mac app). The camera must be set up for this Mac once: USB Connection on Mass Storage, plug it in, press Set up this Mac, and enter your Mac password, which macOS requires for talking to a drive directly. The camera also has to know your Wi-Fi network (Access Point Set.). After that, MENU, Wireless, Send to Computer copies everything new, AVCHD included. The camera remembers one computer at a time, so this replaces Sony's software.
 
 Tested against pretend cameras in `test/`, not yet against real ones.
 
@@ -45,6 +53,6 @@ Without Xcode: push this folder to GitHub. The included workflow builds `A7SMoni
 
 ## For developers
 
-`web/` is the interface used everywhere. `site/` adds what the website needs, and `site/build.sh` assembles it into `docs/`, which GitHub Pages serves. `mac/` is the Go helper (`mac/build.sh`). Tests: `node --test test/core.test.js`, `go test ./mac`, `python3 test/site.py` (from `test/`), then `go build -o out/linux ./mac && cd test && python3 e2e.py`.
+`web/` is the interface used everywhere. `site/` adds what the website needs, and `site/build.sh` assembles it into `docs/`, which GitHub Pages serves. `mac/` is the Go helper (`mac/build.sh`). Tests: `node --test test/core.test.js`, `go test ./mac`, `python3 test/site.py` (from `test/`), `python3 receive.py` (Send to Smartphone and Send to Computer), then `go build -o out/linux ./mac && cd test && python3 e2e.py`.
 
-Protocol notes: libgphoto2 and Knallli/alpha2go. Libraries: FFmpeg via ffmpeg.wasm (GPL-2.0-or-later), web-noise-suppressor with GTCRN and RNNoise (MIT, BSD), purego (Apache 2.0), golang.org/x/crypto (BSD), qrcode-generator by Kazuhiko Arase (MIT).
+Protocol notes: libgphoto2, Knallli/alpha2go, ImagingEdge4Linux, airmtp and sony-pm-alt. Libraries: FFmpeg via ffmpeg.wasm (GPL-2.0-or-later), web-noise-suppressor with GTCRN and RNNoise (MIT, BSD), purego (Apache 2.0), libusb (LGPL 2.1, unmodified, in the Mac app's Frameworks folder), golang.org/x/crypto (BSD), qrcode-generator by Kazuhiko Arase (MIT).
