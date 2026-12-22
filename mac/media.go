@@ -184,7 +184,7 @@ func (s *server) serveMedia(w http.ResponseWriter, r *http.Request, phone bool, 
 			return
 		}
 		reply(map[string]string{"name": n})
-	case "open", "show", "delete":
+	case "open", "show", "delete", "resolve":
 		if phone || r.Method != "POST" {
 			http.Error(w, "Only on the Mac", 403)
 			return
@@ -195,6 +195,12 @@ func (s *server) serveMedia(w http.ResponseWriter, r *http.Request, phone bool, 
 			err = exec.Command("open", path).Run()
 		case "show":
 			err = exec.Command("open", "-R", path).Run()
+		case "resolve":
+			if exec.Command("open", "-a", "DaVinci Resolve").Run() != nil {
+				err = errors.New("DaVinci Resolve was not found on this Mac")
+			} else {
+				err = exec.Command("open", "-R", path).Run()
+			}
 		case "delete":
 			home, _ := os.UserHomeDir()
 			bin := filepath.Join(home, ".Trash", fmt.Sprintf("%d %s", time.Now().Unix(), n))

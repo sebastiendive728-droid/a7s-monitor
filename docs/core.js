@@ -121,6 +121,16 @@ class WifiCamera {
     const i = P.choices.indexOf(P.value), n = P.choices[i + d];
     if (i >= 0 && n !== undefined) await this.set(p, n);
   }
+  get canFocus() { return this.api.has('setTouchAFPosition'); }
+  async focusAt(x, y) { const [, r] = [0, await this.call('setTouchAFPosition', [Math.round(x * 1000) / 10, Math.round(y * 1000) / 10], 10000)]; const a = r[1] || {}; if (a.AFResult === false) { const e = new Error('nofocus'); e.code = 'nofocus'; throw e; } }
+  get canZoom() { return this.api.has('actZoom'); }
+  zoom(dir) { if (dir) this.zoomed = dir > 0 ? 'in' : 'out'; return this.call('actZoom', [this.zoomed || 'in', dir ? 'start' : 'stop']); }
+  async formats() { // what the camera itself offers for its own recordings
+    const out = [], ask = async (get, set, name, list) => { if (!this.api.has(get)) return; const r = await this.call(get).catch(() => null); if (!r) return; const c = list(r); if (c.choices.length) out.push({ name, value: c.value, choices: c.choices, can: this.api.has(set), set: v => this.call(set, [c.wrap ? c.wrap(v) : v]) }); };
+    await ask('getAvailableMovieFileFormat', 'setMovieFileFormat', 'File format', r => ({ value: (r[0] || {}).movieFileFormat, choices: (r[0] || {}).candidate || [], wrap: v => ({ movieFileFormat: v }) }));
+    await ask('getAvailableMovieQuality', 'setMovieQuality', 'Resolution and quality', r => ({ value: r[0], choices: r[1] || [] }));
+    return out;
+  }
   get recording() { return /MovieRecording|MovieWaitRecStart/.test(this.status); }
   get canRecord() { return this.api.has('startMovieRec') || this.api.has('stopMovieRec') || this.shootModes.includes('movie'); }
   async to(mode) { if (this.shootMode !== mode && this.shootModes.includes(mode)) { await this.call('setShootMode', [mode]); this.shootMode = mode; await sleep(600); } }
@@ -228,6 +238,7 @@ const usbText = {
   ev: n => evText(n / 1000),
   wb: n => WBN[n] || 'Other',
 };
+const FORMATS = { 1: 'AVCHD', 2: 'MP4', 3: 'XAVC S 4K', 4: 'XAVC S HD', 5: 'XAVC HS 8K', 6: 'XAVC HS 4K', 7: 'XAVC S-L 4K', 8: 'XAVC S-L HD', 9: 'XAVC S-I 4K', 10: 'XAVC S-I HD' };
 const pack = (v, type) => { const n = SIZE[type], a = new Uint8Array(n); let x = v < 0 ? v + 2 ** (8 * n) : v; for (let i = 0; i < n; i++) { a[i] = x % 256; x = Math.floor(x / 256); } return a; };
 
 class PtpCamera {
@@ -260,7 +271,7 @@ class PtpCamera {
   async refresh() {
     const r = await this.must(0x9209), all = this.all = parseProps(r.data);
     for (const k in PROP) { const p = all[PROP[k]]; if (p) this.params[k] = { value: usbText[k](p.value), raw: p.value, type: p.type, raws: p.choices, choices: [...new Set(p.choices.map(usbText[k]))] }; }
-    if (all[0xd21d]) this.recording = all[0xd21d].value === 1;
+    if (all[0xd21d]) this.recording = all[0xd21d].value === 1; if (all[0xd241]) this.format = all[0xd241];
     if (all[0xd218] && all[0xd218].value > 0) this.battery = all[0xd218].value;
     this.onChange(this);
     if (all[0xd215] && all[0xd215].value >= 0x8000) await this.fetchShot();
@@ -288,18 +299,38 @@ class PtpCamera {
     const P = this.params[p];
     if (this.modern && P.choices.length) { const n = P.choices[P.choices.indexOf(P.value) + d]; return n === undefined ? undefined : this.set(p, n); }
     // Older bodies move settings one notch at a time, like turning the dial.
-    await this.must(0x9207, [PROP[p]], Uint8Array.of(d > 0 ? 1 : 0xff));
-    await sleep(120); await this.refresh();
+    const was = P.value; await this.must(0x9207, [PROP[p]], Uint8Array.of(d > 0 ? 1 : 0xff));
+    for (let k = 0; k < 9 && this.params[p].value === was; k++) { await sleep(120); await this.refresh(); }
+    this.kept(p, was);
   }
   async set(p, text) {
     const P = this.params[p], raw = P.raws.find(x => usbText[p](x) === text); if (raw === undefined) return;
-    if (this.modern) { await this.must(0x9205, [PROP[p]], pack(raw, P.type)); P.value = text; this.onChange(this); await sleep(150); return this.refresh(); }
+    if (this.modern) { await this.must(0x9205, [PROP[p]], pack(raw, P.type)); const was = P.value; for (let k = 0; k < 8; k++) { await sleep(120); await this.refresh(); if (this.params[p].value === text) return; } if (was !== text) this.kept(p, was); return; }
+    const first = P.value;
     for (let i = 0; i < 12 && this.params[p].value !== text; i++) { // walk the dial to the wanted value
       const now = this.params[p], d = now.choices.indexOf(text) - now.choices.indexOf(now.value), was = now.value;
       await this.must(0x9207, [PROP[p]], Uint8Array.of((i ? Math.sign(d) : Math.max(-120, Math.min(120, d))) & 255));
       for (let k = 0; k < 8 && this.params[p].value === was; k++) { await sleep(120); await this.refresh(); }
       if (this.params[p].value === was) break;
     }
+    if (first !== text) this.kept(p, first);
+  }
+  // Say so when the camera ignores a change, instead of quietly showing the old value.
+  kept(p, was) { if (this.params[p] && this.params[p].value === was) { const e = new Error('kept'); e.code = 'kept'; e.what = p; e.value = was; throw e; } }
+  get canFocus() { return this.codes.has(0xd2dc) || this.codes.has(0xd2e4); }
+  async focusAt(x, y) {
+    const at = pack((Math.round(x * 639) << 16 | Math.round(y * 479)) >>> 0, 6), area = this.all && this.all[0xd22c], touch = this.all && this.all[0xd284];
+    if (this.codes.has(0xd2e4) && touch && touch.value === 1) { await this.must(0x9207, [0xd2e4], at); return; }
+    // Only the movable spot areas can be placed: switch to one once, then it stays put.
+    if (area && ![0x101, 0x102, 0x103].includes(area.value)) { const spot = [0x102, 0x101, 0x103].find(v => area.choices.includes(v)); if (spot) { await this.ptp(0x9205, [0xd22c], pack(spot, area.type)); await sleep(80); } }
+    await this.must(0x9207, [0xd2dc], at); await this.must(0x9207, [0xd2c1], this.u16(2));
+    try { for (let i = 0; i < 12; i++) { await sleep(70); await this.refresh(); const f = this.all[0xd213]; if (f && f.value === 2) return; if (f && f.value === 3) { const e = new Error('nofocus'); e.code = 'nofocus'; throw e; } } } finally { await this.ptp(0x9207, [0xd2c1], this.u16(1)); }
+  }
+  get canZoom() { const z = this.all && this.all[0xd25b]; return this.codes.has(0xd2dd) && (!z || z.value === 1); }
+  zoom(dir) { return this.must(0x9207, [0xd2dd], Uint8Array.of(dir & 255)); }
+  async formats() {
+    const p = this.format; if (!p) return []; const n = v => FORMATS[v] || 'Format ' + v;
+    return [{ name: 'File format', value: n(p.value), choices: p.choices.map(n), can: p.choices.length > 0, set: async t => { await this.must(0x9205, [0xd241], pack(p.choices.find(v => n(v) === t), p.type)); await sleep(300); await this.refresh(); } }];
   }
   u16(n) { return Uint8Array.of(n & 255, n >> 8); }
   get canRecord() { return true; }
@@ -378,6 +409,61 @@ class CanonCamera {
   async close() { this.alive = false; await this.req('POST', this.v + '/shooting/liveview', { liveviewsize: 'off', cameradisplay: 'on' }).catch(() => {}); }
 }
 
+/* ------------------------------------------- the camera's card, over USB (MTP) --
+   Standard PTP: works when the camera's USB Connection is MTP. */
+class CardReader {
+  constructor(host, sid) { this.host = host; this.sid = sid; }
+  async must(code, params) { const r = await this.host.ptp(this.sid, code, params); if (r.rc !== OK) { const e = new Error('mtp'); e.rc = r.rc; throw e; } return r.data; }
+  static u32s(d) { const v = new DataView(d.buffer, d.byteOffset, d.byteLength), n = d.length >= 4 ? v.getUint32(0, true) : 0; return Array.from({ length: Math.min(n, (d.length - 4) >> 2) }, (_, i) => v.getUint32(4 + i * 4, true)); }
+  static info(d) {
+    const v = new DataView(d.buffer, d.byteOffset, d.byteLength); let o = 52; const str = () => { const n = d[o] || 0; let s = ''; for (let i = 0; i < n; i++) { const c = v.getUint16(o + 1 + i * 2, true); if (c) s += String.fromCharCode(c); } o += 1 + n * 2; return s; };
+    const name = str(), date = str(), m = /^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)/.exec(date); return { format: v.getUint16(4, true), size: v.getUint32(8, true), name, time: m ? +new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]) : 0 };
+  }
+  async list(progress) {
+    const out = [];
+    for (const st of CardReader.u32s(await this.must(0x1004, []))) {
+      const ids = CardReader.u32s(await this.must(0x1007, [st, 0, 0])); let n = 0;
+      for (const h of ids) { const i = CardReader.info(await this.must(0x1008, [h])); if (progress) progress(++n, ids.length); if (i.format !== 0x3001 && /\.(jpe?g|arw|hif|mp4|mts|m2ts|mov)$/i.test(i.name)) out.push({ handle: h, ...i }); }
+    }
+    return out.sort((a, b) => b.time - a.time);
+  }
+  // `save(code, params, at, end)` stores one 4 MB part, so long clips never fill the memory.
+  static async copy(f, save) {
+    const step = 4 << 20;
+    for (let at = 0; at < f.size; at += step) {
+      const n = Math.min(step, f.size - at);
+      try { await save(0x101b, [f.handle, at, n], at, at + n >= f.size); } catch (e) { if (at) throw e; await save(0x1009, [f.handle], 0, true); return; } // some bodies only send whole files
+    }
+  }
+}
+
+/* ----------------------------------------------------------- steady picture --
+   Follows how the whole picture moves from frame to frame, separates the smooth
+   move from the shake, and says how far to shift the picture to hide the shake. */
+class Steady {
+  constructor() { this.W = 160; this.H = 90; this.reset(); }
+  reset() { this.prev = null; this.small = null; this.px = this.py = this.sx = this.sy = 0; this.v = [0, 0]; this.shift = [0, 0]; }
+  // rgba: 160x90 picture. Returns motion of the content since the last one, in fractions of the picture.
+  measure(rgba) {
+    const { W, H } = this, g = new Uint8Array(W * H); for (let i = 0; i < g.length; i++) g[i] = (rgba[i * 4] * 54 + rgba[i * 4 + 1] * 183 + rgba[i * 4 + 2] * 19) >> 8;
+    const w = W >> 2, h = 22, s = new Uint8Array(w * h); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { let t = 0; for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) t += g[(y * 4 + j) * W + x * 4 + i]; s[y * w + x] = t >> 4; }
+    const p = this.prev, q = this.small; this.prev = g; this.small = s; if (!p) return [0, 0, 1];
+    const sad = (a, b, W, H, dx, dy, m, st) => { let t = 0, n = 0; for (let y = m; y < H - m; y += st) for (let x = m; x < W - m; x += st) { t += Math.abs(a[y * W + x] - b[(y - dy) * W + x - dx]); n++; } return t / n; };
+    let best = [0, 0, 1e9]; for (let dy = -4; dy <= 4; dy++) for (let dx = -5; dx <= 5; dx++) { const e = sad(s, q, w, h, dx, dy, 5, 1) + (Math.abs(dx) + Math.abs(dy)) * .02; if (e < best[2]) best = [dx, dy, e]; }
+    const cx = best[0] * 4, cy = best[1] * 4, at = new Map(), E = (dx, dy) => { const k = dx * 100 + dy; if (!at.has(k)) at.set(k, sad(g, p, W, H, dx, dy, 26, 2)); return at.get(k); };
+    let fx = cx, fy = cy, fe = 1e9; for (let dy = cy - 3; dy <= cy + 3; dy++) for (let dx = cx - 3; dx <= cx + 3; dx++) { const e = E(dx, dy); if (e < fe) { fe = e; fx = dx; fy = dy; } }
+    const sub = (a, b, c) => { const d = a - 2 * b + c; return d > 1e-6 ? Math.max(-.5, Math.min(.5, (a - c) / (2 * d))) : 0; }, lim = v => Math.max(-25, Math.min(25, v));
+    const mx = fx + sub(E(lim(fx - 1), fy), fe, E(lim(fx + 1), fy)), my = fy + sub(E(fx, lim(fy - 1)), fe, E(fx, lim(fy + 1)));
+    return fe > 34 ? [0, 0, 0] : [mx / W, my / H, 1]; // a cut or a flash: do not trust it
+  }
+  next(rgba, margin, smooth = .92) {
+    const [dx, dy, ok] = this.measure(rgba); this.v = [dx, dy]; if (!ok) { this.px = this.sx = this.py = this.sy = 0; }
+    this.px += dx; this.py += dy; this.sx = this.sx * smooth + this.px * (1 - smooth); this.sy = this.sy * smooth + this.py * (1 - smooth);
+    const hold = (p, s) => { const d = p - s; return Math.abs(d) > margin ? p - Math.sign(d) * margin : s; }; this.sx = hold(this.px, this.sx); this.sy = hold(this.py, this.sy);
+    return this.shift = [this.px - this.sx, this.py - this.sy];
+  }
+}
+
 /* --------------------------------------------------------------- colour -- */
 function evText(n) { const r = Math.round(n * 10) / 10; return r === 0 ? '0.0' : (r > 0 ? '+' : '−') + Math.abs(r).toFixed(1); }
 
@@ -418,6 +504,6 @@ const slog2 = {
   toLinear: y => (y < 0.030001222851889303 ? (y - 0.030001222851889303) / 3.53881278538813 : 219 * (Math.pow(10, (y - 0.616596 - 0.03) / 0.432699) - 0.037584) / 155) * 0.9,
 };
 
-root.Core = { WifiCamera, PtpCamera, CanonCamera, parseProps, parseContents, objectName, jpegFromLive, usbText, parseCube, packLut, unpackLut, slog2, evText, sleep, ENDPOINTS };
+root.Core = { WifiCamera, PtpCamera, CanonCamera, CardReader, Steady, parseProps, parseContents, objectName, jpegFromLive, usbText, parseCube, packLut, unpackLut, slog2, evText, sleep, ENDPOINTS };
 if (typeof module !== 'undefined') module.exports = root.Core;
 })(typeof window !== 'undefined' ? window : globalThis);

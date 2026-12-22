@@ -16,9 +16,9 @@
 <body>
 <main id="monitor" hidden>
   <header id="top">
-    <span class="grp"><button id="cams">Cameras</button><button id="lib">Library</button></span>
+    <span class="grp"><button id="cams">Cameras</button><button id="lib">Media</button></span>
     <span id="info"></span>
-    <span class="grp"><button id="qual"></button><button id="share" hidden>Share</button></span>
+    <span class="grp"><button id="menu">Menu</button></span>
   </header>
   <section id="stage" aria-label="Camera picture">
     <canvas id="view"></canvas>
@@ -43,7 +43,8 @@
 </section>
 
 <section id="library" hidden>
-  <header><h1>Library</h1><button class="chip" id="libdone">Done</button></header>
+  <header><h1>Media</h1><button class="chip" id="libdone">Done</button></header>
+  <div id="libbar" class="chips"></div>
   <div id="card"></div>
   <div id="grid"></div>
 </section>
@@ -53,6 +54,7 @@
 <script src="core.js"></script>
 <script src="qr.js"></script>
 <script src="gl.js"></script>
+<script src="audio.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

@@ -22,7 +22,8 @@ button{background:none;border:0;padding:0;cursor:pointer;touch-action:manipulati
 #msg:not(:empty){background:#0009}
 
 #tools{grid-area:tools;display:flex;flex-direction:column;background:var(--bar);padding:calc(4px + var(--t)) 0 calc(4px + var(--b))}
-.tool{flex:1;min-height:40px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;font-size:12px;color:var(--dim)}
+#tools{overflow-y:auto;scrollbar-width:none}#tools::-webkit-scrollbar{display:none}
+.tool{flex:1 0 auto;min-height:41px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;font-size:12px;color:var(--dim)}
 .tool svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 .tool[aria-pressed=true]{color:var(--on)}
 
@@ -51,6 +52,14 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:24px;heigh
 #opts:has(.key){flex-wrap:wrap;row-gap:4px}
 .key{display:flex;align-items:center;gap:6px}.key i{width:14px;height:14px;border-radius:3px}
 
+#lib{font-weight:600}
+@media (min-aspect-ratio:1/1){#monitor.left{grid-template-areas:"tools top" "tools stage" "tools expo";grid-template-columns:84px minmax(0,1fr)}}
+.row>button b{display:block;font-weight:500}.row small{color:var(--dim);font-size:13px}.row>button:first-child:disabled{color:inherit;cursor:default}
+.gap{flex:1}.chip[disabled]{cursor:default}
+.meter{height:8px;background:var(--raise);border-radius:4px;overflow:hidden;margin:0 0 10px}.meter i{display:block;height:100%;width:0;background:linear-gradient(90deg,#5fbf52 65%,#ffc23d 85%,#ff3b30)}
+.panel pre{white-space:pre-wrap;word-break:break-word;font:12px ui-monospace,Menlo,monospace;color:var(--dim);user-select:text;-webkit-user-select:text}
+.panel select.field{margin-bottom:10px}.panel .go{margin:6px 0 10px}
+
 /* Phone held upright */
 @media (max-aspect-ratio:1/1){
  #monitor{grid-template:"top" calc(44px + var(--t)) "stage" auto "expo" auto "tools" 1fr / minmax(0,1fr)}
@@ -68,8 +77,9 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:24px;heigh
  .tool svg{width:26px;height:26px}
 }
 @media (min-width:1000px) and (min-height:640px){
+ #monitor.left{grid-template-columns:100px minmax(0,1fr)}
  #monitor{grid-template-columns:minmax(0,1fr) 100px;grid-template-rows:44px 1fr 78px}
- .ex b{font-size:24px}.tool{flex:0 1 82px;font-size:13px}#tools{justify-content:center}
+ .ex b{font-size:24px}.tool{flex:0 0 auto;min-height:64px;font-size:13px}#tools{justify-content:center}
 }
 
 /* Phone on its side: give the picture the full height above the readouts */

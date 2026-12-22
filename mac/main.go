@@ -33,6 +33,8 @@ import (
 
 const port = 8737
 
+const version = "3.0"
+
 // feed holds the newest picture and wakes whoever is waiting for the next one.
 type feed struct {
 	mu   sync.Mutex
@@ -269,7 +271,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Phones may watch, use the library and send button presses. Everything else is for the Mac.
 	switch call {
-	case "info", "frame", "state", "cmd", "store", "media":
+	case "info", "frame", "state", "cmd", "store", "media", "sound":
 	default:
 		if phone {
 			http.Error(w, "Only on the Mac", 403)
@@ -283,7 +285,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !phone {
 			l = s.links()
 		}
-		reply(map[string]any{"app": "a7s-monitor", "kind": "mac", "viewer": phone, "links": l, "mediaKey": s.token, "usb": usbSupported})
+		reply(map[string]any{"app": "a7s-monitor", "version": version, "kind": "mac", "viewer": phone, "links": l, "mediaKey": s.token, "usb": usbSupported})
 	case "find":
 		reply(s.find(r.Context()))
 	case "rpc":
@@ -397,6 +399,31 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.Set("X-Seq", strconv.Itoa(n))
 		h.Set("Content-Type", "application/json")
 		w.Write(j)
+	case "sound": // 16 bit mono, 48 kHz, for a phone that is listening
+		f := s.feed("sound")
+		if r.Method == "POST" {
+			if phone {
+				http.Error(w, "Only on the Mac", 403)
+				return
+			}
+			if j, err := io.ReadAll(io.LimitReader(r.Body, 1<<20)); err == nil && len(j) > 0 {
+				f.put(j)
+			}
+			if f.watched() {
+				h.Set("X-Viewers", "1")
+			}
+			reply(true)
+			return
+		}
+		after, _ := strconv.Atoi(q.Get("after"))
+		j, n := f.next(r.Context(), after, true)
+		if j == nil {
+			w.WriteHeader(204)
+			return
+		}
+		h.Set("X-Seq", strconv.Itoa(n))
+		h.Set("Content-Type", "application/octet-stream")
+		w.Write(j)
 	case "cmd": // a button pressed on a phone
 		d, _ := base64.RawURLEncoding.DecodeString(q.Get("b"))
 		select {
@@ -468,6 +495,25 @@ func openPage(u string) {
 	}
 }
 
+// ask calls the copy of this app that already holds the port.
+func ask(what string) []byte {
+	req, _ := http.NewRequest("GET", fmt.Sprintf("http://127.0.0.1:%d/api/%s", port, what), nil)
+	req.Header.Set("X-A7S", "1")
+	res, err := (&http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: nil}}).Do(req)
+	if err != nil {
+		return nil
+	}
+	defer res.Body.Close()
+	b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<16))
+	return b
+}
+
+func running() string {
+	var v struct{ Version string }
+	json.Unmarshal(ask("info"), &v)
+	return v.Version
+}
+
 // phoneKey is kept between runs so a monitor saved to a phone's Home Screen still works.
 func phoneKey(path string) string {
 	if b, err := os.ReadFile(path); err == nil && len(b) == 16 {
@@ -485,9 +531,20 @@ func main() {
 	flag.Parse()
 	page := fmt.Sprintf("http://localhost:%d/", port)
 	ln, err := net.Listen("tcp4", fmt.Sprintf(":%d", port))
-	if err != nil { // already running: just bring the page back
-		openPage(page)
-		return
+	if err != nil { // already running: bring this version's page back, or replace an older one
+		if running() == version {
+			openPage(page)
+			return
+		}
+		ask("quit")
+		for i := 0; i < 50 && err != nil; i++ {
+			time.Sleep(100 * time.Millisecond)
+			ln, err = net.Listen("tcp4", fmt.Sprintf(":%d", port))
+		}
+		if err != nil {
+			openPage(page)
+			return
+		}
 	}
 	conf, _ := os.UserConfigDir()
 	dir := filepath.Join(conf, "A7S Monitor")

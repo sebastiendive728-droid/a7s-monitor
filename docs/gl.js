@@ -4,8 +4,8 @@ window.MonitorGL = function (canvas) {
 const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, preserveDrawingBuffer: false, powerPreference: 'high-performance' });
 if (!gl) throw new Error('This device cannot run the monitor (WebGL 2 is missing).');
 const VS = `#version 300 es
-in vec2 p; out vec2 uv; uniform float uZoom; uniform vec2 uMid; uniform float uFlip;
-void main(){ vec2 t=p*.5+.5; t.y=1.-t.y; if(uFlip>.5)t.x=1.-t.x; uv=(t-.5)/uZoom+uMid; gl_Position=vec4(p,0,1); }`;
+in vec2 p; out vec2 uv; uniform float uZoom; uniform vec2 uMid; uniform float uFlip; uniform vec2 uShift,uShear;
+void main(){ vec2 t=p*.5+.5; t.y=1.-t.y; if(uFlip>.5)t.x=1.-t.x; uv=(t-.5)/uZoom+uMid+uShift; uv+=uShear*(uv.y-.5); gl_Position=vec4(p,0,1); }`;
 const FS = `#version 300 es
 precision highp float; precision highp sampler3D;
 in vec2 uv; out vec4 o;
@@ -89,7 +89,7 @@ function draw(s, tiles) {
   for (const t of tiles) {
     const p = pics.get(t.id); if (!p) continue;
     gl.bindTexture(gl.TEXTURE_2D, p.t); gl.viewport(t.x, canvas.height - t.y - t.h, t.w, t.h);
-    gl.uniform2f(U.uPx, 1 / p.w, 1 / p.h); gl.uniform1f(U.uZoom, t.zoom); gl.uniform2f(U.uMid, t.mid[0], t.mid[1]);
+    gl.uniform2f(U.uPx, 1 / p.w, 1 / p.h); gl.uniform1f(U.uZoom, t.zoom); gl.uniform2f(U.uMid, t.mid[0], t.mid[1]); gl.uniform2fv(U.uShift, t.shift || [0, 0]); gl.uniform2fv(U.uShear, t.shear || [0, 0]);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 }

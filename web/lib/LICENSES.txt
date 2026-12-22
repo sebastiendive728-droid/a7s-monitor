@@ -1,0 +1,4 @@
+ffmpeg.js, 43.ffmpeg.js: ffmpeg.wasm by Jerome Wu, MIT. https://github.com/ffmpegwasm/ffmpeg.wasm
+ffmpeg-core.js, ffmpeg-core.wasm: FFmpeg, x264 and others, GPL-2.0-or-later. Source: https://github.com/ffmpegwasm/ffmpeg.wasm and https://ffmpeg.org
+gtcrn-worklet.js, gtcrn.wasm, rnnoise-worklet.js, rnnoise*.wasm: web-noise-suppressor by green (sapphi-red), MIT. https://github.com/sapphi-red/web-noise-suppressor
+  with GTCRN by Xiaobin Rong (MIT) and RNNoise by Xiph.Org (BSD-3-Clause)

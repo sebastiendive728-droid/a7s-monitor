@@ -20,6 +20,15 @@ Whatever the camera, a small preview copy of each recording is kept at once. Ful
 
 Tested against pretend cameras in `test/`, not yet against real ones.
 
+## What else it does
+
+- **Media:** everything you shoot in the app, plus copies from the camera's card over USB (set USB Connection to MTP), from a memory card, or from files.
+- **Convert:** AVCHD (.MTS) to MOV for DaVinci Resolve or MP4 without touching the picture, and back to AVCHD. Runs on your own device. Clips up to 1.9 GB.
+- **Recording in the app:** up to 4K, H.264, HEVC where the browser has it, WebM, or AVCHD-style .MTS up to 1080p. Real 4K needs a 4K HDMI source.
+- **Audio (HDMI only):** listen live, pick the output, AI wind reduction (RNNoise) and AI voice isolation (GTCRN).
+- **Touch focus, lens zoom and digital zoom, stabilization, rolling shutter correction, customizable buttons.**
+- **Connection report** in the menu lists exactly what a camera allows. Attach it when something does not respond.
+
 ## Open gate
 
 The Open gate button asks older Sony cameras for their 3:2 photo view, shows several crops at once, and undoes anamorphic squeeze. Recording there saves the monitor picture, which is small. It does not change what the camera can record.
@@ -38,4 +47,4 @@ Without Xcode: push this folder to GitHub. The included workflow builds `A7SMoni
 
 `web/` is the interface used everywhere. `site/` adds what the website needs, and `site/build.sh` assembles it into `docs/`, which GitHub Pages serves. `mac/` is the Go helper (`mac/build.sh`). Tests: `node --test test/core.test.js`, `go test ./mac`, `python3 test/site.py` (from `test/`), then `go build -o out/linux ./mac && cd test && python3 e2e.py`.
 
-Protocol notes: libgphoto2 and Knallli/alpha2go. Libraries: purego (Apache 2.0), golang.org/x/crypto (BSD), qrcode-generator by Kazuhiko Arase (MIT).
+Protocol notes: libgphoto2 and Knallli/alpha2go. Libraries: FFmpeg via ffmpeg.wasm (GPL-2.0-or-later), web-noise-suppressor with GTCRN and RNNoise (MIT, BSD), purego (Apache 2.0), golang.org/x/crypto (BSD), qrcode-generator by Kazuhiko Arase (MIT).
