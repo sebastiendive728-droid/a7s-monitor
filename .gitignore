@@ -1,0 +1,8 @@
+out/
+build/
+Payload/
+*.ipa
+test/shots/
+test/*.png
+__pycache__/
+.DS_Store

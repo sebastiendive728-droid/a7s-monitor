@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>A7S Monitor</string>
+<key>CFBundleDisplayName</key><string>A7S Monitor</string>
+<key>CFBundleIdentifier</key><string>media.seb.a7smonitor.mac</string>
+<key>CFBundleExecutable</key><string>a7s-monitor</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>2.0</string>
+<key>CFBundleVersion</key><string>2</string>
+<key>LSMinimumSystemVersion</key><string>13.0</string>
+<key>LSUIElement</key><true/>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSRemovableVolumesUsageDescription</key><string>A7S Monitor copies photos and videos from memory cards into its library.</string>
+<key>NSCameraUsageDescription</key><string>A7S Monitor connects to your camera over USB.</string>
+<key>NSLocalNetworkUsageDescription</key><string>A7S Monitor talks to your camera over its Wi-Fi and can share the picture with your phone.</string>
+</dict></plist>

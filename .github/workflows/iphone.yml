@@ -1,0 +1,13 @@
+# Builds the iPhone app on GitHub's Macs, so Xcode is not needed on yours.
+name: Build iPhone app
+on: [push, workflow_dispatch]
+permissions: { contents: read }
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: xcodebuild -project ios/A7SMonitor.xcodeproj -target A7SMonitor -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO SYMROOT="$PWD/build"
+      - run: mkdir -p Payload && cp -R build/Release-iphoneos/A7SMonitor.app Payload/ && zip -qry A7SMonitor.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with: { name: A7SMonitor-ipa, path: A7SMonitor.ipa }

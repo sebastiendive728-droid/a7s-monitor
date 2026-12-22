@@ -1,0 +1,43 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+		A750000000000000000000C8 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PTPLink.swift; sourceTree = "<group>";};
+		A750000000000000000000C9 = {isa = PBXBuildFile; fileRef = A750000000000000000000C8;};
+		A750000000000000000000CA = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Finder.swift; sourceTree = "<group>";};
+		A750000000000000000000CB = {isa = PBXBuildFile; fileRef = A750000000000000000000CA;};
+		A750000000000000000000CC = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Library.swift; sourceTree = "<group>";};
+		A750000000000000000000CD = {isa = PBXBuildFile; fileRef = A750000000000000000000CC;};
+		A75000000000000000000002 = {isa = PBXBuildFile; fileRef = A75000000000000000000001;};
+		A75000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App.swift; sourceTree = "<group>";};
+		A75000000000000000000004 = {isa = PBXBuildFile; fileRef = A75000000000000000000003;};
+		A75000000000000000000003 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Bridge.swift; sourceTree = "<group>";};
+		A75000000000000000000006 = {isa = PBXBuildFile; fileRef = A75000000000000000000005;};
+		A75000000000000000000005 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveView.swift; sourceTree = "<group>";};
+		A75000000000000000000008 = {isa = PBXBuildFile; fileRef = A75000000000000000000007;};
+		A75000000000000000000007 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = USBCamera.swift; sourceTree = "<group>";};
+		A7500000000000000000000A = {isa = PBXBuildFile; fileRef = A75000000000000000000009;};
+		A75000000000000000000009 = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>";};
+		A7500000000000000000000C = {isa = PBXBuildFile; fileRef = A7500000000000000000000B;};
+		A7500000000000000000000B = {isa = PBXFileReference; lastKnownFileType = folder; name = web; path = ../web; sourceTree = SOURCE_ROOT;};
+		A7500000000000000000000D = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>";};
+		A7500000000000000000000E = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = A7SMonitor.app; sourceTree = BUILT_PRODUCTS_DIR;};
+		A7500000000000000000000F = {isa = PBXGroup; children = (A75000000000000000000001, A75000000000000000000003, A75000000000000000000005, A75000000000000000000007, A750000000000000000000CC, A750000000000000000000CA, A750000000000000000000C8, A75000000000000000000009, A7500000000000000000000D,); path = A7SMonitor; sourceTree = "<group>";};
+		A75000000000000000000010 = {isa = PBXGroup; children = (A7500000000000000000000E,); name = Products; sourceTree = "<group>";};
+		A75000000000000000000011 = {isa = PBXGroup; children = (A7500000000000000000000F, A7500000000000000000000B, A75000000000000000000010,); sourceTree = "<group>";};
+		A75000000000000000000012 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A75000000000000000000002, A75000000000000000000004, A75000000000000000000006, A75000000000000000000008, A750000000000000000000CD, A750000000000000000000CB, A750000000000000000000C9,); runOnlyForDeploymentPostprocessing = 0;};
+		A75000000000000000000013 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A7500000000000000000000A, A7500000000000000000000C,); runOnlyForDeploymentPostprocessing = 0;};
+		A75000000000000000000014 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;};
+		A75000000000000000000016 = {isa = PBXNativeTarget; buildConfigurationList = A75000000000000000000015; buildPhases = (A75000000000000000000012, A75000000000000000000014, A75000000000000000000013,); buildRules = (); dependencies = (); name = A7SMonitor; productName = A7SMonitor; productReference = A7500000000000000000000E; productType = "com.apple.product-type.application";};
+		A75000000000000000000018 = {isa = PBXProject; attributes = {LastUpgradeCheck = 1600; }; buildConfigurationList = A75000000000000000000017; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base, ); mainGroup = A75000000000000000000011; productRefGroup = A75000000000000000000010; projectDirPath = ""; projectRoot = ""; targets = (A75000000000000000000016,);};
+		A75000000000000000000019 = {isa = XCBuildConfiguration; buildSettings = {ALWAYS_SEARCH_USER_PATHS = NO; CLANG_ENABLE_MODULES = YES; IPHONEOS_DEPLOYMENT_TARGET = 16.0; SDKROOT = iphoneos; SWIFT_VERSION = 5.0; ONLY_ACTIVE_ARCH = YES; ENABLE_TESTABILITY = YES; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; DEBUG_INFORMATION_FORMAT = dwarf; }; name = Debug;};
+		A7500000000000000000001A = {isa = XCBuildConfiguration; buildSettings = {ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = A7SMonitor/Info.plist; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", ); PRODUCT_BUNDLE_IDENTIFIER = media.seb.a7smonitor; PRODUCT_NAME = "$(TARGET_NAME)"; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Debug;};
+		A7500000000000000000001B = {isa = XCBuildConfiguration; buildSettings = {ALWAYS_SEARCH_USER_PATHS = NO; CLANG_ENABLE_MODULES = YES; IPHONEOS_DEPLOYMENT_TARGET = 16.0; SDKROOT = iphoneos; SWIFT_VERSION = 5.0; SWIFT_COMPILATION_MODE = wholemodule; SWIFT_OPTIMIZATION_LEVEL = "-O"; DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym"; VALIDATE_PRODUCT = YES; }; name = Release;};
+		A7500000000000000000001C = {isa = XCBuildConfiguration; buildSettings = {ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = A7SMonitor/Info.plist; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", ); PRODUCT_BUNDLE_IDENTIFIER = media.seb.a7smonitor; PRODUCT_NAME = "$(TARGET_NAME)"; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Release;};
+		A75000000000000000000017 = {isa = XCConfigurationList; buildConfigurations = (A75000000000000000000019, A7500000000000000000001B,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
+		A75000000000000000000015 = {isa = XCConfigurationList; buildConfigurations = (A7500000000000000000001A, A7500000000000000000001C,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
+	};
+	rootObject = A75000000000000000000018;
+}

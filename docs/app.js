@@ -1,0 +1,607 @@
+(async function () {
+'use strict';
+const $ = s => document.querySelector(s), { WifiCamera, PtpCamera, CanonCamera, sleep } = Core;
+const el = (tag, props = {}, ...kids) => { const e = document.createElement(tag); for (const k in props) k in e && k !== 'list' ? e[k] = props[k] : e.setAttribute(k, props[k]); e.append(...kids.filter(x => x != null)); return e; };
+
+/* ---------------------------------------------------------------- host --
+   The Mac helper and the iPhone app both answer these same addresses. */
+const query = new URLSearchParams(location.search), token = query.get('k') || '', OUT = query.has('out');
+const native = window.webkit && webkit.messageHandlers && webkit.messageHandlers.store ? webkit.messageHandlers : null;
+const enc = o => btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(o)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const b64 = u => { let s = ''; for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode.apply(null, u.subarray(i, i + 8192)); return btoa(s); };
+async function api(path, q = {}, opt = {}) {
+  const r = window.WebHost ? await WebHost.api(path, q, opt) : await fetch('/api/' + path + '?' + new URLSearchParams(q), { cache: 'no-store', ...opt, headers: { 'X-A7S': token || '1' } });
+  if (!r.ok) throw new Error((await r.text()).trim() || 'Error ' + r.status);
+  return r;
+}
+const host = {
+  async rpc(url, body, timeout) { return (await api('rpc', { b: enc({ url, body: JSON.stringify(body), timeout }) })).json(); },
+  async http(url, method, body, timeout) { const r = await api('rpc', { b: enc({ url, method, body, timeout }) }); return { status: +r.headers.get('X-Status') || 200, data: new Uint8Array(await r.arrayBuffer()) }; },
+  startStream: (sid, url) => api('stream', { b: enc({ sid, url }) }),
+  stopStream: sid => api('stream', { stop: 1, sid }),
+  async ptp(sid, code, params, bytes) { const r = await api('ptp', { b: enc({ sid, code, params, data: bytes ? b64(bytes) : '' }) }); return { rc: +r.headers.get('X-Rc'), data: new Uint8Array(await r.arrayBuffer()) }; },
+  closePtp: sid => api('close', { sid }),
+};
+let info = { kind: 'mac', links: [], mediaKey: '' }, stopped = false;
+try { info = await (await api('info')).json(); } catch (e) { stopped = true; }
+const web = info.kind === 'web', MACAPP = 'A7S-Monitor-Mac.zip', REPO = 'https://github.com/sebastiendive728-droid/a7s-monitor';
+const ios = info.kind === 'ios', viewer = !!info.viewer || OUT, control = !viewer; // a viewer shows what the Mac is showing
+if (OUT) document.body.classList.add('out');
+
+/* ------------------------------------------------------------ settings -- */
+const NEUTRAL = { base: 'camera', black: 0, gamma: 0, contrast: 0, sat: 0, temp: 0, tint: 0, roll: 0, notes: '', lut: null, lutName: '' };
+const BUILTIN = [
+  { id: 'off', name: 'Camera picture', ...NEUTRAL },
+  { id: 'slog', name: 'S-Log2 to Rec.709', ...NEUTRAL, base: 'slog2' },
+  { id: 'soft', name: 'Soft film', ...NEUTRAL, black: 12, contrast: -10, sat: -14, temp: 8, roll: 45 },
+  { id: 'punch', name: 'Punchy', ...NEUTRAL, contrast: 24, sat: 18, roll: 25 },
+  { id: 'mono', name: 'Black and white', ...NEUTRAL, sat: -100, contrast: 14 },
+];
+const S = { zebra: false, zebraMode: 'high', zebraLevel: 95, peak: false, peakSens: 2, peakCol: 'red', false: false, scope: false, scopeType: 'wave', guides: false, guide: '2.39', thirds: true, flip: false, gate: false, squeeze: 1, boxes: ['16:9'], look: 'off', looks: [],
+  quality: 'mid', proxy: true, auto: true, user: '', prints: {}, outFill: true, outFlip: false };
+try { const s = native ? window.__store : await (await api('store')).json(); if (s) Object.assign(S, s); } catch (e) { /* first run */ }
+S.gate = false;
+if (viewer && !OUT) try { // a phone keeps its own tools, plus the Mac's looks
+  const own = JSON.parse(localStorage.a7s || 'null'); if (own) { const mac = S.looks; Object.assign(S, own, { gate: false }); S.looks = [...mac, ...own.looks.filter(l => !mac.some(m => m.id === l.id))]; }
+} catch (e) { /* storage off */ }
+if (OUT) Object.assign(S, { zebra: false, peak: false, false: false, scope: false, guides: false });
+let saveT; const save = () => { if (OUT) return; clearTimeout(saveT); saveT = setTimeout(() => { const j = JSON.stringify(S); if (native) native.store.postMessage(j); else if (viewer) { try { localStorage.a7s = j; } catch (e) { /* storage off */ } } else { api('store', {}, { method: 'POST', body: j }).catch(() => {}); publish(true); } }, 400); };
+const looks = () => [...BUILTIN, ...S.looks];
+const look = () => (OUT && outState.look) || looks().find(l => l.id === S.look) || BUILTIN[0];
+let outState = {};
+
+/* ------------------------------------------------------------- cameras -- */
+const view = $('#view'), over = $('#over'), stage = $('#stage'), scope = $('#scope');
+let G; try { G = MonitorGL(view); } catch (e) { $('#lead').textContent = e.message; return; }
+let cams = [], active = null, grid = false, tiles = [], zoom = 1, mid = [.5, .5], dirty = true, nextId = 1;
+const small = el('canvas', { width: 240, height: 135 }), sctx = small.getContext('2d', { willReadFrequently: true });
+const PEAK = { red: [1, .1, .1], green: [.15, 1, .3], blue: [.25, .5, 1], white: [1, 1, 1] };
+const applyLut = () => { const l = look(); if (l.base === 'lut' && l.lut) G.setLut(Core.unpackLut(l.lut)); };
+applyLut();
+
+// One connected camera: `cam` holds its controls (or null when the cable carries only a picture).
+class Source {
+  constructor(name, kind) { this.id = 's' + (viewer ? '' : Date.now().toString(36)) + nextId++; this.name = name; this.kind = kind; this.w = 16; this.h = 9; this.last = performance.now(); this.n = 0; this.fps = 0; this.live = true; this.note = 'Waiting for picture'; }
+  frame(img, w, h) {
+    if (!this.live) return;
+    if (w !== this.w || h !== this.h) { this.w = w; this.h = h; layout(); }
+    G.upload(this.id, img, w, h); this.last = performance.now(); this.n++; dirty = true; if (this.note) { this.note = ''; if (grid) layout(); }
+    if (this === active && S.scope && this.last - lastScope > (S.quality === 'fast' ? 200 : 90)) { lastScope = this.last; sctx.drawImage(img, 0, 0, 240, 135); drawScope(); }
+    if (this.rec && this.rec.draw) this.rec.draw(img);
+    if (control && this.kind !== 'wifi') relay(this, img, w, h);
+    if (this === active && !toastOn) $('#msg').textContent = '';
+  }
+  async jpeg(bytes) { const b = await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' })); this.frame(b, b.width, b.height); b.close(); }
+}
+let lastScope = 0;
+function addCam(s) {
+  cams.push(s); if (cams.length > 1 && !viewer) grid = true; select(s); $('#start').hidden = true; $('#monitor').hidden = false; paintAll(); publish();
+  try { if (navigator.wakeLock) navigator.wakeLock.request('screen').catch(() => {}); } catch (e) { /* optional */ }
+}
+function dropCam(s) {
+  s.live = false; if (s.rec) s.rec.stop(); if (s.stop) s.stop(); if (s.cam && s.cam.close) s.cam.close().catch(() => {});
+  cams = cams.filter(x => x !== s); G.drop(s.id); if (cams.length < 2) grid = false; if (active === s) select(cams[0] || null);
+  if (!cams.length && control) { $('#monitor').hidden = true; $('#start').hidden = false; home(); } paintAll(); publish();
+}
+function select(s) { active = s; zoom = 1; mid = [.5, .5]; hideOpts(); paintExpo(); showInfo(); layout(); if (s) $('#msg').textContent = s.note; publish(); }
+document.addEventListener('visibilitychange', () => { if (!document.hidden && cams.length && navigator.wakeLock) navigator.wakeLock.request('screen').catch(() => {}); });
+
+const aspect = s => s.w * (S.gate ? S.squeeze : 1) / s.h, DPR = () => Math.min({ fast: 1, mid: 2, high: 3 }[S.quality], devicePixelRatio || 1);
+function layout() {
+  const b = stage.getBoundingClientRect(); if (!b.width) return;
+  const list = grid ? cams : active ? [active] : [], n = list.length, d = DPR(), gap = grid ? 4 : 0;
+  // Pick the number of columns that gives the biggest pictures.
+  let best = { a: 0 }; for (let c = 1; c <= n; c++) { const r = Math.ceil(n / c), w = (b.width - gap * (c - 1)) / c, h = (b.height - gap * (r - 1)) / r, a = Math.min(w, h * 16 / 9); if (a > best.a) best = { a, c, w, h, r }; }
+  tiles = list.map((s, i) => {
+    const row = Math.floor(i / best.c), inRow = row === best.r - 1 ? n - row * best.c : best.c, cx = (i % best.c) * (best.w + gap) + (best.c - inRow) * (best.w + gap) / 2, cy = row * (best.h + gap), k = aspect(s);
+    let w = Math.min(best.w, best.h * k), h = w / k, x = cx + (best.w - w) / 2, y = cy + (best.h - h) / 2;
+    if (OUT && outState.fill) { const f = Math.max(b.width / w, b.height / h); w *= f; h *= f; x = (b.width - w) / 2; y = (b.height - h) / 2; }
+    return { s, x, y, w, h };
+  });
+  for (const c of [view, over]) { const w = Math.round(b.width * d), h = Math.round(b.height * d); if (c.width !== w || c.height !== h) { c.width = w; c.height = h; } }
+  drawGuides(d, b); dirty = true;
+}
+new ResizeObserver(layout).observe(stage);
+(function render() {
+  requestAnimationFrame(render); if (!dirty || !cams.length) return; dirty = false;
+  const lv = S.zebraLevel / 100, skin = S.zebraMode === 'skin', d = DPR();
+  G.draw({ look: look(), dpr: d, flip: OUT ? outState.flip : S.flip, false: S.false, zebra: S.zebra, zebraLo: skin ? lv - .05 : lv - .002, zebraHi: skin ? lv + .05 : 2, peak: S.peak, peakT: [.16, .10, .06][S.peakSens - 1], peakC: PEAK[S.peakCol] },
+    tiles.map(t => ({ id: t.s.id, x: Math.round(t.x * d), y: Math.round(t.y * d), w: Math.round(t.w * d), h: Math.round(t.h * d), zoom: grid ? 1 : zoom, mid: grid ? [.5, .5] : mid })));
+})();
+const RATIO = { '2.39': 2.39, '1.85': 1.85, '16:9': 16 / 9, '3:2': 1.5, '1:1': 1, '4:5': .8, '9:16': 9 / 16 };
+function drawGuides(d, b) {
+  const c = over.getContext('2d'); c.setTransform(d, 0, 0, d, 0, 0); c.clearRect(0, 0, b.width, b.height); c.font = '600 13px -apple-system,system-ui,sans-serif';
+  const box = (t, r) => { let w = t.w, h = w / r; if (h > t.h) { h = t.h; w = h * r; } return [t.x + (t.w - w) / 2, t.y + (t.h - h) / 2, w, h]; };
+  for (const t of tiles) {
+    if (S.guides) {
+      const [x, y, w, h] = box(t, RATIO[S.guide]); c.fillStyle = '#000a'; c.beginPath(); c.rect(t.x, t.y, t.w, t.h); c.rect(x, y, w, h); c.fill('evenodd');
+      c.lineWidth = 1; c.strokeStyle = '#fffc'; if (w < t.w - 2 || h < t.h - 2) c.strokeRect(x + .5, y + .5, w - 1, h - 1);
+      c.beginPath(); if (S.thirds) for (const i of [1, 2]) { c.moveTo(x + w * i / 3, y); c.lineTo(x + w * i / 3, y + h); c.moveTo(x, y + h * i / 3); c.lineTo(x + w, y + h * i / 3); }
+      c.strokeStyle = '#fff7'; c.stroke(); const mx = t.x + t.w / 2, my = t.y + t.h / 2; c.beginPath(); c.moveTo(mx - 9, my); c.lineTo(mx + 9, my); c.moveTo(mx, my - 9); c.lineTo(mx, my + 9); c.strokeStyle = '#fffc'; c.stroke();
+    }
+    if (S.gate) S.boxes.forEach((r, i) => { const [x, y, w, h] = box(t, RATIO[r]); c.strokeStyle = c.fillStyle = ['#ffc23d', '#5fd4ff', '#ff8ad0', '#9be564', '#fff'][i % 5]; c.lineWidth = 1.5; c.strokeRect(x + 1, y + 1, w - 2, h - 2); c.fillText(r, x + 7, y + 18 + i * 16); });
+    if (grid) {
+      if (t.s === active) { c.strokeStyle = '#ffc23d'; c.lineWidth = 2; c.strokeRect(t.x + 1, t.y + 1, t.w - 2, t.h - 2); }
+      const live = t.s.cam && t.s.cam.recording || t.s.rec, txt = (live ? '● ' : '') + t.s.name + (t.s.note ? '  ' + t.s.note : ''); c.fillStyle = '#000a'; c.fillRect(t.x + 6, t.y + t.h - 28, Math.min(t.w - 12, c.measureText(txt).width + 16), 22); c.fillStyle = live ? '#ff6b62' : '#fff'; c.fillText(txt, t.x + 14, t.y + t.h - 12, t.w - 28);
+    }
+  }
+}
+function drawScope() {
+  const d = sctx.getImageData(0, 0, 240, 135).data, w = 240, h = 120, c = scope.getContext('2d');
+  if (scope.width !== w) { scope.width = w; scope.height = h; }
+  if (S.scopeType === 'wave') {
+    const im = c.createImageData(w, h), a = im.data;
+    for (let i = 0; i < d.length; i += 4) { const y = (.2126 * d[i] + .7152 * d[i + 1] + .0722 * d[i + 2]) / 255, o = ((h - 1 - Math.round(y * (h - 1))) * w + (i >> 2) % w) * 4; a[o] = Math.min(255, a[o] + 70); a[o + 1] = Math.min(255, a[o + 1] + 85); a[o + 2] = Math.min(255, a[o + 2] + 70); a[o + 3] = 255; }
+    c.putImageData(im, 0, 0); c.fillStyle = '#fff4'; for (const v of [.25, .5, .75]) c.fillRect(0, h * v, w, .5);
+    if (S.zebra) { c.fillStyle = '#ffc23d'; c.fillRect(0, h * (1 - S.zebraLevel / 100), w, 1); }
+  } else {
+    const n = [0, 1, 2].map(() => new Float32Array(120)); for (let i = 0; i < d.length; i += 4) for (let k = 0; k < 3; k++) n[k][Math.min(119, d[i + k] * 120 >> 8)]++;
+    c.clearRect(0, 0, w, h); c.globalCompositeOperation = 'lighter'; const m = 32400 / 26;
+    ['#e33', '#2c4', '#46f'].forEach((q, k) => { c.fillStyle = q; for (let i = 0; i < 120; i++) { const v = Math.min(1, Math.sqrt(n[k][i] / m) * .7) * h; c.fillRect(i * 2, h - v, 2, v); } }); c.globalCompositeOperation = 'source-over';
+  }
+}
+
+scope.onclick = e => { e.stopPropagation(); S.scopeType = S.scopeType === 'wave' ? 'hist' : 'wave'; save(); drawScope(); if (opts.tool === 'scope') showOpts('scope'); };
+
+// One picture: tap to punch in for focus, drag to look around. Several: tap one to control it, tap again to fill the screen.
+let drag = null;
+stage.onpointerdown = e => { if (e.target === scope || e.target.id === 'arrived') return; drag = { x: e.clientX, y: e.clientY, m: [...mid], far: false }; try { stage.setPointerCapture(e.pointerId); } catch (_) {} };
+stage.onpointermove = e => {
+  if (!drag) return; const dx = e.clientX - drag.x, dy = e.clientY - drag.y; if (Math.hypot(dx, dy) > 8) drag.far = true;
+  if (zoom > 1 && drag.far && tiles[0]) { const f = S.flip ? -1 : 1; setMid(drag.m[0] - f * dx / tiles[0].w / zoom, drag.m[1] - dy / tiles[0].h / zoom); }
+};
+stage.onpointercancel = () => drag = null;
+stage.onpointerup = e => {
+  if (!drag) return; const far = drag.far; drag = null; if (far || !tiles.length || OUT) return;
+  if (!opts.hidden) { hideOpts(); return; }
+  const b = stage.getBoundingClientRect(), px = e.clientX - b.left, py = e.clientY - b.top, t = tiles.find(t => px >= t.x && px <= t.x + t.w && py >= t.y && py <= t.y + t.h);
+  if (grid) { if (!t) return; if (t.s === active) grid = false; select(t.s); paintAll(); return; }
+  if (zoom > 1) { zoom = 1; mid = [.5, .5]; } else { if (!t) return; let x = (px - t.x) / t.w; if (S.flip) x = 1 - x; zoom = 3; setMid(x, (py - t.y) / t.h); }
+  dirty = true; showInfo();
+};
+const setMid = (x, y) => { const r = .5 / zoom, c = v => Math.min(1 - r, Math.max(r, v)); mid = [c(x), c(y)]; dirty = true; };
+
+/* --------------------------------------------------------------- tools -- */
+const svg = d => { const t = document.createElement('template'); t.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`; return t.content.firstChild; };
+const TOOLS = {
+  zebra: ['Zebra', '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M5 17 15 5M11 19 21 8M3 11l5-6"/>'],
+  peak: ['Focus', '<path d="M3 8V5a2 2 0 0 1 2-2h3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M8 21H5a2 2 0 0 1-2-2v-3"/><circle cx="12" cy="12" r="4"/>'],
+  false: ['False color', '<circle cx="9" cy="9" r="5.5"/><circle cx="15" cy="9" r="5.5"/><circle cx="12" cy="15" r="5.5"/>'],
+  scope: ['Scope', '<path d="M3 20h18M4 16c2 0 2-10 4.500-10S11 14 13 14s2-5 4-5 2 4 3 7"/>'],
+  guides: ['Frame', '<rect x="3" y="5" width="18" height="14" rx="1"/><path d="M9 5v14M15 5v14M3 9.700h18M3 14.300h18"/>'],
+  gate: ['Open gate', '<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/><path d="M4 9.500h16M4 14.500h16" stroke-dasharray="2 3"/>'],
+  look: ['Look', '<path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h7M15 17h5"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="13" cy="17" r="2"/>'],
+  flip: ['Flip', '<path d="M12 3v18M9 7 3 17h6zM15 7l6 10h-6z"/>'],
+};
+const opts = $('#opts'); opts.tool = '';
+for (const k in TOOLS) $('#tools').append(el('button', { className: 'tool', id: 't-' + k, onclick: () => tool(k) }, svg(TOOLS[k][1]), TOOLS[k][0]));
+const QUAL = { fast: ['Fast', 'Low resolution, least delay'], mid: ['Balanced', 'Good picture, little delay'], high: ['Sharp', 'Best picture, more delay'] };
+function paintTools() {
+  for (const k in TOOLS) $('#t-' + k).setAttribute('aria-pressed', k === 'look' ? S.look !== 'off' : !!S[k]);
+  scope.hidden = !S.scope; const m = $('#monitor').classList; m.toggle('scoped', S.scope); m.toggle('tall', grid || S.gate); $('#qual').textContent = QUAL[S.quality][0]; layout(); dirty = true;
+}
+const paintAll = () => { paintTools(); paintExpo(); showInfo(); };
+async function tool(k) {
+  if (k === 'look') { hideOpts(); return lookSheet(); }
+  S[k] = !S[k]; save(); paintTools(); if (S[k] && k !== 'flip') showOpts(k); else if (opts.tool === k) hideOpts();
+  if (k === 'gate') for (const s of cams) if (s.cam && s.cam.openGate) act(s.cam.openGate(S.gate));
+  if (k === 'gate' && S.gate) setTimeout(() => { if (S.gate && active && active.kind !== 'demo' && active.w / active.h > 1.6) toast('This picture is already cropped to 16:9. Set the camera to photo mode at 3:2 to see the whole sensor.'); }, 5000);
+}
+const hideOpts = () => { opts.hidden = true; opts.tool = ''; document.querySelectorAll('.ex.open').forEach(x => x.classList.remove('open')); };
+const chip = (label, on, fn, extra = {}) => el('button', { className: 'chip', onclick: fn, 'aria-pressed': !!on, ...extra }, label);
+function showOpts(k) {
+  hideOpts(); opts.tool = k; opts.hidden = false; const again = fn => () => { fn(); save(); paintTools(); showOpts(k); };
+  if (k === 'zebra') {
+    const out = el('output', {}, S.zebraLevel + '%');
+    opts.replaceChildren(chip('Highlights', S.zebraMode === 'high', again(() => { S.zebraMode = 'high'; S.zebraLevel = 95; })), chip('Skin', S.zebraMode === 'skin', again(() => { S.zebraMode = 'skin'; S.zebraLevel = 65; })),
+      el('input', { type: 'range', min: 30, max: 100, step: 1, value: S.zebraLevel, 'aria-label': 'Zebra level', oninput: e => { S.zebraLevel = +e.target.value; out.textContent = S.zebraLevel + '%'; dirty = true; save(); } }), out);
+  } else if (k === 'peak') opts.replaceChildren(...['Low', 'Medium', 'High'].map((n, i) => chip(n, S.peakSens === i + 1, again(() => S.peakSens = i + 1))), ...Object.keys(PEAK).map(c => chip(c[0].toUpperCase() + c.slice(1), S.peakCol === c, again(() => S.peakCol = c))));
+  else if (k === 'false') opts.replaceChildren(...[['#6b1a99', 'Crushed'], ['#1a4dd9', 'Very dark'], ['#33b340', 'Mid grey'], ['#f28ca6', 'Skin'], ['#fad926', 'Near clip'], ['#f21f1a', 'Clipped']].map(([c, n]) => { const i = el('i'); i.style.background = c; return el('span', { className: 'key' }, i, n); }));
+  else if (k === 'scope') opts.replaceChildren(chip('Waveform', S.scopeType === 'wave', again(() => S.scopeType = 'wave')), chip('Histogram', S.scopeType === 'hist', again(() => S.scopeType = 'hist')));
+  else if (k === 'guides') opts.replaceChildren(...Object.keys(RATIO).map(a => chip(a, S.guide === a, again(() => S.guide = a))), chip('Thirds', S.thirds, again(() => S.thirds = !S.thirds)));
+  else if (k === 'gate') opts.replaceChildren(el('span', {}, 'Crops'), ...Object.keys(RATIO).map(a => chip(a, S.boxes.includes(a), again(() => S.boxes = S.boxes.includes(a) ? S.boxes.filter(x => x !== a) : [...S.boxes, a]))), el('span', {}, 'Squeeze'), ...[1, 1.33, 1.5, 1.8, 2].map(q => chip(q + '×', S.squeeze === q, again(() => S.squeeze = q))));
+}
+$('#qual').onclick = () => { if (opts.tool === 'qual') return hideOpts(); hideOpts(); opts.tool = 'qual'; opts.hidden = false; opts.replaceChildren(...Object.entries(QUAL).map(([k, [n, d]]) => chip(n, S.quality === k, () => { setQuality(k); hideOpts(); }, { title: d }))); };
+async function setQuality(q) { S.quality = q; save(); paintTools(); for (const s of cams) { if (s.cam && s.cam.setQuality) act(s.cam.setQuality(q)); if (s.setQuality) act(s.setQuality(q)); } }
+
+/* ------------------------------------------------------------ exposure -- */
+const EX = { shutter: 'Shutter', iris: 'Iris', iso: 'ISO', ev: 'EV', wb: 'White bal.' };
+const WB = { 'Auto WB': 'Auto', 'Daylight': 'Day', 'Incandescent': 'Tungsten', 'Fluorescent: Warm White (-1)': 'Fluor. −1', 'Fluorescent: Cool White (0)': 'Fluor. 0', 'Fluorescent: Day White (+1)': 'Fluor. +1', 'Fluorescent: Daylight (+2)': 'Fluor. +2', 'Color Temperature': 'Kelvin' };
+const nice = (k, v) => v === undefined || v === '' ? '–' : k === 'iris' && v !== '--' ? 'f/' + v : k === 'wb' ? WB[v] || v : String(v);
+const targets = () => grid ? cams : active ? [active] : [];
+const rolling = s => !!(s.cam && s.cam.recording || s.rec);
+function paintExpo() {
+  const box = $('#expo'), s = active; if (!s) { box.replaceChildren(); return; }
+  const cam = s.cam, kids = cam ? Object.keys(EX).filter(k => cam.params[k]).map(k => el('button', { className: 'ex' + (opts.tool === 'x-' + k ? ' open' : ''), onclick: () => opts.tool === 'x-' + k ? hideOpts() : expoOpts(k) }, el('b', {}, nice(k, cam.params[k].value)), EX[k])) : [];
+  if (!kids.length) kids.push(el('div', { className: 'note' }, cam && s.kind !== 'cable' ? 'Waiting for camera settings' : web && !navigator.usb ? 'This picture comes without camera settings.' : 'This cable carries the picture only. To change shutter and ISO here, connect with USB control' + (web ? '.' : ' or Wi-Fi.')));
+  const all = targets(), on = all.some(rolling);
+  kids.push(el('button', { id: 'shot', 'aria-label': grid ? 'Take a photo on every camera' : 'Take photo', onclick: () => all.forEach(shoot) }, svg('<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.500"/>')),
+    el('button', { id: 'rec', className: on ? 'live' : '', 'aria-label': (on ? 'Stop recording' : 'Record') + (grid ? ' on every camera' : ''), onclick: () => all.forEach(x => { if (rolling(x) === on) roll(x); }) }, el('i')));
+  box.replaceChildren(...kids);
+}
+const WHY = { 40400: 'The camera is busy. Try again.', 40401: 'The camera is not ready. Try again.', 1: 'The camera cannot change this in its current mode. Check the mode dial.', 12: 'This camera app does not allow that.', 3: 'The camera did not accept that value.' };
+async function act(p) { try { return await p; } catch (e) { toast(WHY[e.code] || (/^(USB error|The camera)/.test(e.message) ? 'The camera did not accept that. Check the mode dial, then try again.' : 'The camera did not respond. Try again.')); } }
+let toastT, toastOn = false; function toast(t) { const m = $('#msg'); m.textContent = t; toastOn = true; clearTimeout(toastT); toastT = setTimeout(() => { toastOn = false; if (m.textContent === t) m.textContent = active ? active.note : ''; }, 2600); }
+let busy = false;
+function expoOpts(k) {
+  const cam = active.cam, P = cam.params[k]; hideOpts(); opts.tool = 'x-' + k; opts.hidden = false; paintExpo();
+  if (!cam.can(k)) { opts.replaceChildren(el('span', {}, cam.kind === 'wifi' ? `Over Wi-Fi this camera only lets ${EX[k]} be set on its own dials. Connect with USB control to change it here.` : `${EX[k]} is set on the camera. It updates here when you change it.`)); return; }
+  const go = async fn => { if (busy) return; busy = true; await act(fn()); busy = false; if (opts.tool === 'x-' + k && active && active.cam === cam) expoOpts(k); };
+  const list = P.choices.map(v => chip(nice(k, v), v === P.value || (k === 'wb' && v === P.mode), () => go(() => cam.set(k, v))));
+  opts.replaceChildren(...(list.length ? list : [chip('−', false, () => go(() => cam.step(k, -1)), { 'aria-label': EX[k] + ' down' }), el('b', {}, nice(k, P.value)), chip('+', false, () => go(() => cam.step(k, 1)), { 'aria-label': EX[k] + ' up' })]));
+  const on = opts.querySelector('[aria-pressed=true]'); if (on) opts.scrollLeft = on.offsetLeft - opts.clientWidth / 2 + on.offsetWidth / 2;
+}
+function changed(s) {
+  if (!cams.includes(s)) return; const c = s.cam;
+  if (control && c && S.proxy && s.kind !== 'demo') { if (c.recording && !s.was && !s.rec) startRec(s, 'Preview'); if (!c.recording && s.was && s.rec && s.rec.proxy) s.rec.stop(); }
+  s.was = !!(c && c.recording); if (c && c.lost && s.kind !== 'wifi') s.note = 'Connection lost. Disconnect it, then connect again.';
+  if (s === active) { if (!toastOn && s.note) $('#msg').textContent = s.note; } paintExpo(); showInfo(); if (grid) layout(); publish();
+}
+let recAt = 0;
+function showInfo() {
+  const n = $('#info'), s = active; n.replaceChildren(); if (!s) return; const cam = s.cam, b = [];
+  if (targets().some(rolling)) { recAt = recAt || Date.now(); const t = Math.floor((Date.now() - recAt) / 1000); n.append(el('b', {}, `REC ${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`), '   '); } else recAt = 0;
+  if (cams.length > 1) b.push(s.name); if (cam && cam.params.mode) b.push(cam.params.mode.value);
+  if (cam && cam.media && cam.media.recordableTime > 0) b.push(cam.media.recordableTime + ' min left');
+  if (cam && cam.battery) b.push('Battery ' + cam.battery + '%');
+  if (S.look !== 'off') b.push(look().name); if (zoom > 1) b.push(zoom + '× zoom'); if (s.fps) b.push(s.fps + ' fps');
+  n.append(b.join('   '));
+}
+setInterval(() => { if (!cams.length) return; for (const s of cams) { s.fps = s.n; s.n = 0; } showInfo(); }, 1000);
+
+/* ----------------------------------------------------------- recording --
+   The camera records to its own card. Alongside it (or alone, when the cable has
+   no controls) the monitor can keep its own copy of the picture. */
+const stamp = () => { const d = new Date(), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}.${p(d.getMinutes())}.${p(d.getSeconds())}`; };
+async function put(name, blob, q) {
+  if (native) return native.media.postMessage(JSON.stringify({ name, data: b64(new Uint8Array(await blob.arrayBuffer())), ...q }));
+  await api('media', { name, do: 'put', ...q }, { method: 'POST', body: blob });
+}
+function startRec(s, label) {
+  if (!window.MediaRecorder) { if (label !== 'Preview') toast('This browser cannot record the picture.'); return; }
+  let stream, draw = null;
+  if (s.stream) stream = s.stream; else {
+    const c = el('canvas', { width: s.w & ~1, height: s.h & ~1 }), g = c.getContext('2d', { alpha: false }); g.fillRect(0, 0, c.width, c.height);
+    draw = img => g.drawImage(img, 0, 0, c.width, c.height); stream = c.captureStream(30);
+  }
+  const type = ['video/mp4;codecs=avc1.640033', 'video/mp4;codecs=avc1.42E01F', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm'].find(t => MediaRecorder.isTypeSupported(t));
+  const px = s.w * s.h, m = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: Math.round(Math.min(40e6, Math.max(4e6, px * 12))) });
+  const name = `${s.name.replace(/[^\w -]/g, '').trim() || 'Camera'} ${label} ${stamp()}.${/mp4/.test(type) ? 'mp4' : 'webm'}`; let q = Promise.resolve(), first = true, held = null, failed = false;
+  const send = (b, end) => { const o = {}; if (first) o.start = 1; if (end) o.end = 1; first = false; q = q.then(() => put(name, b, o)).catch(() => { if (!failed) toast('Could not save the recording. Check the free space on this device.'); failed = true; }); };
+  m.ondataavailable = e => { if (!e.data.size) return; if (held) send(held, false); held = e.data; };
+  m.onstop = async () => { if (held) send(held, true); await q; if (draw) stream.getTracks().forEach(t => t.stop()); if (!failed && held) arrived(name); };
+  s.rec = { draw, proxy: label === 'Preview', stop() { if (m.state !== 'inactive') m.stop(); s.rec = null; } }; m.start(1000);
+}
+async function roll(s) {
+  const c = s.cam;
+  if (s.remote) return c.record();
+  if (c && c.canRecord && !S.gate && s.kind !== 'demo' && !(s.rec && !s.rec.proxy)) {
+    const was = c.recording; const got = await act(c.record()); if (was && got === false && S.auto && !s.told) { s.told = true; toast('The full clip is on the memory card. Plug the camera or card in' + (web ? ' to copy it.' : ' and open Library to copy it.')); } return;
+  }
+  if (s.rec) s.rec.stop(); else startRec(s, S.gate ? 'Open gate' : 'Recording'); changed(s); paintExpo();
+}
+async function shoot(s) {
+  const c = s.cam; if (s.remote) return c.photo(); if (c && c.canPhoto && s.kind !== 'demo') return act(c.photo());
+  const cv = el('canvas', { width: s.w, height: s.h }); const g = cv.getContext('2d'); s.grab = null;
+  await new Promise(r => { const f = s.frame; s.frame = function (img, w, h) { g.drawImage(img, 0, 0, w, h); delete s.frame; f.call(s, img, w, h); r(); }; setTimeout(r, 1500); });
+  const d = atob(cv.toDataURL('image/jpeg', .95).split(',')[1]), name = `${s.name.replace(/[^\w -]/g, '').trim() || 'Camera'} ${stamp()}.jpg`;
+  try { await put(name, new Blob([Uint8Array.from(d, x => x.charCodeAt(0))]), { start: 1, end: 1 }); arrived(name); } catch (e) { toast('Could not save the photo. Check the free space on this device.'); }
+}
+// A camera offers a new photo or clip: copy it straight into the library.
+const taker = s => async m => {
+  if (!S.auto) return;
+  try {
+    const b = m.ptp ? { sid: s.id, ptp: true, code: m.ptp[0], params: m.ptp[1], name: m.name, at: m.at || 0, size: m.size || 0, end: !!m.end } : { sid: s.id, url: m.url, name: m.name };
+    const r = await (await api('save', { b: enc(b) })).json(); if (r.name) arrived(r.name); else if (m.size) tell(`Copying ${m.name}  ${Math.round(100 * m.at / m.size)}%`);
+  } catch (e) { toast(`${m.name} could not be copied. It is still on the camera’s card.`); }
+};
+let tellT; function tell(t, fn) { const a = $('#arrived'); a.textContent = t; a.hidden = OUT; a.onclick = fn || null; clearTimeout(tellT); tellT = setTimeout(() => a.hidden = true, 5000); }
+function arrived(name) { tell('In your library: ' + name, () => { $('#arrived').hidden = true; openLibrary(name); }); if (!$('#library').hidden) fillLibrary(); }
+
+/* ------------------------------------------------------------- library -- */
+const murl = (name, q = {}) => web ? q.do ? 'data:,' : WebHost.url(name) : '/api/media?' + new URLSearchParams({ name, key: info.mediaKey || token, ...q });
+const sizeText = n => n > 1e9 ? (n / 1e9).toFixed(1) + ' GB' : n > 1e6 ? Math.round(n / 1e6) + ' MB' : Math.max(1, Math.round(n / 1e3)) + ' KB';
+let cardT;
+async function openLibrary(name) { $('#library').hidden = false; await fillLibrary(); if (control) watchCards(); if (name) { const i = items.find(x => x.name === name); if (i) openItem(i); } }
+let items = [];
+async function fillLibrary() {
+  try { items = await (await api('media')).json(); } catch (e) { items = []; }
+  $('#grid').replaceChildren(...(items.length ? items.map(i => {
+    const pic = el('span', {}, i.kind === 'video' ? 'Video' : i.name.split('.').pop().toUpperCase());
+    const img = el('img', { loading: 'lazy', alt: '', src: murl(i.name, { do: 'thumb', t: i.time }) });
+    img.onerror = () => { img.remove(); if (i.kind === 'photo' && !/hei|hif/i.test(i.name)) pic.append(el('img', { loading: 'lazy', alt: '', src: murl(i.name) })); else if (i.kind === 'video' && !ios && i.size < 3e8) pic.append(el('video', { preload: 'metadata', muted: true, src: murl(i.name) + '#t=0.1' })); };
+    pic.append(img); if (i.kind !== 'photo') pic.append(el('b', {}, i.kind === 'video' ? 'Video' : 'RAW'));
+    return el('button', { className: 'media', onclick: () => openItem(i) }, pic, el('small', {}, i.name), el('small', {}, sizeText(i.size)));
+  }) : [el('p', { className: 'empty' }, 'Nothing here yet. Photos and recordings land here as you take them.' + (web ? ' They are kept in this browser, so download the ones you want to keep.' : ''))]));
+}
+function openItem(i) {
+  if (ios) return api('media', { name: i.name, do: 'open' }).catch(e => toast(e.message));
+  const v = $('#viewer'), src = murl(i.name), shown = i.kind === 'video' ? el('video', { src, controls: true, autoplay: true, playsInline: true }) : i.kind === 'raw' || /hei|hif/i.test(i.name) ? el('img', { src: murl(i.name, { do: 'thumb', t: i.time }), alt: i.name }) : el('img', { src, alt: i.name });
+  const body = el('div', { className: 'body' }, shown), post = d => api('media', { name: i.name, do: d }, { method: 'POST' });
+  shown.onerror = () => body.replaceChildren(el('p', {}, control && !web ? 'This format opens in its own app. Choose Open.' : 'This format can’t be shown here. Choose Download.'));
+  const say = el('span', {}, `${i.name}  ${sizeText(i.size)}`), close = () => { v.hidden = true; v.replaceChildren(); };
+  let sure = false; const del = chip('Delete', false, async () => { if (!sure) { sure = true; del.textContent = web ? 'Delete for good?' : 'Move to Trash?'; return; } try { await post('delete'); close(); fillLibrary(); } catch (e) { say.textContent = e.message; } });
+  v.replaceChildren(el('div', { className: 'bar' }, say, ...(control && !web ? [chip('Open', false, () => post('open').catch(e => say.textContent = e.message)), chip('Show in Finder', false, () => post('show').catch(e => say.textContent = e.message)), del] : [el('a', { className: 'chip', href: src, download: i.name, style: 'display:grid;place-items:center;color:inherit;text-decoration:none' }, 'Download'), web ? del : null].filter(Boolean)), chip('Close', false, close)), body); v.hidden = false;
+}
+async function watchCards() {
+  clearTimeout(cardT); const box = $('#card'); if ($('#library').hidden) return; let wait = 3000;
+  try {
+    const job = await (await api('import')).json();
+    if (job.busy) { wait = 700; box.replaceChildren(el('p', {}, job.total ? `Copying ${job.done + 1} of ${job.total}. Keep the card connected.` : 'Looking at the card.')); box.was = true; }
+    else {
+      if (box.was) { box.was = false; fillLibrary(); }
+      const cards = await (await api('cards')).json(), go = (c, since) => async () => { await api('import', { path: c.path, since }); box.was = true; watchCards(); };
+      box.replaceChildren(...(job.error ? [el('p', { className: 'err' }, job.error)] : []), ...cards.flatMap(c => c.files ? [el('p', {}, `${c.name}: ${c.files} new ${c.files === 1 ? 'file' : 'files'}, ${sizeText(c.bytes)}`), el('div', { className: 'chips' }, c.today && c.today < c.files ? chip(`Copy today’s ${c.today}`, true, go(c, 'today')) : null, chip('Copy all', !c.today || c.today === c.files, go(c, '')))] : [el('p', {}, `${c.name}: everything is already in your library.`)]));
+    }
+  } catch (e) { box.replaceChildren(); }
+  cardT = setTimeout(watchCards, wait);
+}
+$('#lib').onclick = () => openLibrary(); $('#libdone').onclick = () => { $('#library').hidden = true; clearTimeout(cardT); };
+
+/* --------------------------------------------------------------- looks -- */
+const sheet = $('#sheet'), panel = $('#sheet .panel');
+const closeSheet = () => { sheet.hidden = true; }; sheet.onclick = e => { if (e.target === sheet) closeSheet(); };
+addEventListener('keydown', e => { if (e.key === 'Escape') { if (!$('#viewer').hidden) { $('#viewer').hidden = true; $('#viewer').replaceChildren(); } else if (!sheet.hidden) closeSheet(); else if (!$('#library').hidden) $('#libdone').click(); else hideOpts(); } });
+const head = (t, label = 'Done', fn = closeSheet) => el('div', { className: 'head' }, el('h2', {}, t), el('button', { onclick: fn }, label));
+const open = (...k) => { hideOpts(); panel.replaceChildren(...k.filter(Boolean)); sheet.hidden = false; panel.scrollTop = 0; };
+function pickLook(id) { S.look = id; save(); applyLut(); paintTools(); showInfo(); }
+function lookSheet() {
+  open(head('Looks'), ...looks().map(l => el('div', { className: 'row' }, el('button', { 'aria-pressed': S.look === l.id, onclick: () => { pickLook(l.id); lookSheet(); } }, l.name), l.id === 'off' ? null : el('button', { onclick: () => { pickLook(l.id); editLook(l); } }, S.looks.includes(l) ? 'Edit' : 'Copy'))),
+    el('div', { className: 'chips' }, chip('New look', false, () => editLook(BUILTIN[0])), chip('Load .cube LUT', false, () => $('#lutfile').click())),
+    el('p', {}, 'Looks change this monitor only. Your recording is not affected.'));
+}
+function editLook(l) {
+  if (!S.looks.includes(l)) { l = { ...l, id: 'u' + Date.now().toString(36), name: l.id === 'off' ? 'My look' : l.name + ' copy' }; S.looks.push(l); pickLook(l.id); }
+  const slide = (k, name) => { const o = el('output', {}, l[k]); return el('label', { className: 'slide' }, name, el('input', { type: 'range', min: -100, max: 100, value: l[k], ...(k === 'roll' ? { min: 0, value: l[k] } : {}), oninput: e => { l[k] = +e.target.value; o.textContent = l[k]; dirty = true; save(); } }), o); };
+  const base = (id, n) => chip(n, l.base === id, () => { l.base = id; save(); applyLut(); dirty = true; editLook(l); });
+  open(head('Edit look', 'Done', lookSheet),
+    el('input', { className: 'field', value: l.name, 'aria-label': 'Look name', maxLength: 40, oninput: e => { l.name = e.target.value || 'My look'; save(); } }),
+    el('div', { className: 'chips' }, base('camera', 'Camera picture'), base('slog2', 'S-Log2'), l.lut ? base('lut', l.lutName || 'LUT') : null, chip(l.lut ? 'Replace LUT' : 'Add LUT', false, () => { lutFor = l; $('#lutfile').click(); })),
+    slide('black', 'Black level'), slide('gamma', 'Gamma'), slide('contrast', 'Contrast'), slide('roll', 'Highlights'), slide('sat', 'Saturation'), slide('temp', 'Warmth'), slide('tint', 'Tint'),
+    el('p', {}, 'Camera picture profile settings to match (for your own reference)'),
+    el('textarea', { className: 'field', value: l.notes, placeholder: 'PP7: Gamma S-Log2, Color Mode S-Gamut', 'aria-label': 'Camera settings notes', oninput: e => { l.notes = e.target.value; save(); } }),
+    el('button', { className: 'plain', onclick: () => { S.looks = S.looks.filter(x => x !== l); pickLook('off'); lookSheet(); } }, 'Delete look'));
+}
+let lutFor = null;
+$('#lutfile').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; const into = lutFor; lutFor = null; if (!f) return;
+  try {
+    const lut = Core.packLut(Core.parseCube(await f.text())), name = f.name.replace(/\.cube$/i, '').slice(0, 40);
+    const l = into || { id: 'u' + Date.now().toString(36), ...NEUTRAL, name }; Object.assign(l, { lut, lutName: name, base: 'lut' });
+    if (!into) S.looks.push(l); pickLook(l.id); into ? editLook(l) : lookSheet();
+  } catch (err) { panel.append(el('p', { className: 'err', role: 'alert' }, err.message)); panel.scrollTop = 1e6; }
+};
+
+/* ---------------------------------------------------------- connecting -- */
+async function pull(s) { // newest picture held by the host app
+  let n = 0;
+  while (s.live) {
+    try {
+      const r = await api('frame', { after: n, sid: s.id, ...(OUT ? { watch: 1 } : {}) }); if (r.status === 204) continue;
+      n = +r.headers.get('X-Seq'); const b = await createImageBitmap(await r.blob()); s.frame(b, b.width, b.height); b.close();
+    } catch (e) { await sleep(400); }
+  }
+}
+async function connectSony(url, name) {
+  const s = new Source(name || 'Sony', 'wifi'), make = () => new WifiCamera(host, s.id, () => changed(s), taker(s));
+  s.cam = make(); await s.cam.connect({ url, quality: S.quality }); addCam(s); pull(s); changed(s);
+  (async () => { while (s.live) { // camera Wi-Fi drops now and then; get the picture back without being asked
+    await sleep(1000); if (!s.live) return; if (performance.now() - s.last < 5000 || /Transfer|Saving|StillCapturing/.test(s.cam.status)) continue;
+    s.note = 'Lost the camera. Reconnecting. Check that this device is still on the camera’s Wi-Fi.'; changed(s);
+    s.cam.alive = false; const c = make(); c.seen = s.cam.seen;
+    try { await c.connect({ url, quality: S.quality }); if (s.live) { s.cam = c; s.last = performance.now(); changed(s); } else c.close(); } catch (e) { /* next round */ }
+  } })();
+}
+async function connectPtp(o, name) {
+  const s = new Source(name || 'Sony', 'ptp'); const who = await (await api('open', { b: enc({ sid: s.id, ...o }) })).json(); if (who.name) s.name = who.name;
+  s.cam = new PtpCamera(host, s.id, () => changed(s), taker(s));
+  try { await s.cam.connect({ quality: S.quality, onFrame: j => s.jpeg(j).catch(() => {}) }); } catch (e) { s.cam.close(); throw e; }
+  addCam(s); changed(s);
+}
+async function connectCanon(url, name) {
+  const s = new Source(name || 'Canon', 'canon'); s.cam = new CanonCamera(host, s.id, () => changed(s), taker(s));
+  await s.cam.connect({ url, quality: S.quality, onFrame: j => s.jpeg(j).catch(() => {}) }); addCam(s); changed(s);
+}
+const SIZES = { fast: [640, 360, 60], mid: [1280, 720, 30], high: [3840, 2160, 30] };
+async function connectCable(id, name) {
+  const s = new Source(name || 'Cable', 'cable'); let run = 0;
+  const opn = async q => {
+    const mine = ++run, [w, h, f] = SIZES[q], old = s.stream; if (old) old.getTracks().forEach(t => t.stop());
+    const st = s.stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { deviceId: { exact: id }, width: { ideal: w }, height: { ideal: h }, frameRate: { ideal: f } } }), track = st.getVideoTracks()[0];
+    track.onended = () => { if (mine === run) { s.note = 'The cable was unplugged.'; changed(s); } };
+    if (window.MediaStreamTrackProcessor) { // keeps going when another window covers this one
+      const r = new MediaStreamTrackProcessor({ track, maxBufferSize: 1 }).readable.getReader();
+      (async () => { for (;;) { const { value: v, done } = await r.read(); if (done) return; if (mine === run && s.live) s.frame(v, v.displayWidth, v.displayHeight); v.close(); } })().catch(() => {});
+    } else {
+      const v = el('video', { muted: true, playsInline: true, autoplay: true, srcObject: st }); await v.play(); const next = v.requestVideoFrameCallback ? f => v.requestVideoFrameCallback(f) : requestAnimationFrame;
+      const tick = () => { if (mine !== run || !s.live) return; if (v.videoWidth) s.frame(v, v.videoWidth, v.videoHeight); next(tick); }; next(tick);
+    }
+  };
+  await opn(S.quality); s.stop = () => { run++; s.stream.getTracks().forEach(t => t.stop()); };
+  s.setQuality = q => { if (s.rec) { toast('Stop recording before changing the quality.'); return; } return opn(q); }; addCam(s);
+}
+class DemoCamera {
+  constructor() {
+    const r = (v, c) => ({ value: v, choices: c.split(' ') });
+    this.params = { mode: { value: 'Manual' }, shutter: r('1/50', '1/25 1/30 1/40 1/50 1/60 1/80 1/100 1/125 1/160 1/200 1/250 1/500'), iris: r('2.8', '1.8 2.0 2.2 2.5 2.8 3.2 3.5 4.0 4.5 5.0 5.6 8.0'), iso: r('1600', '200 400 800 1600 3200 6400 12800 25600 51200'), wb: { value: '4300K', choices: [] } };
+    this.canRecord = true; this.recording = false;
+  }
+  can(k) { return k !== 'wb'; } async set(k, v) { this.params[k].value = v; this.tell(); } async record() { this.recording = !this.recording; this.tell(); } async close() {} tell() {}
+  gain() { const p = this.params; return eval1(p.shutter.value) * 50 * (2.8 / p.iris.value) ** 2 * p.iso.value / 1600; }
+}
+const eval1 = s => { const [a, b] = s.split('/'); return a / (b || 1); };
+function startDemo() {
+  const s = new Source('Test scene ' + (cams.filter(c => c.kind === 'demo').length + 1), 'demo'), turn = cams.length, H = () => S.gate ? 640 : 540, c = el('canvas', { width: 960, height: 540 }), g = c.getContext('2d'), d = new DemoCamera(); s.cam = d; d.tell = () => changed(s);
+  const base = el('canvas', { width: 960, height: 540 }), b = base.getContext('2d');
+  // A lamp-lit room with a test card: enough range to exercise every tool.
+  let q = b.createRadialGradient(735, 190, 10, 735, 190, 620); q.addColorStop(0, '#c98d52'); q.addColorStop(.25, '#80583a'); q.addColorStop(1, '#1b1d24'); b.fillStyle = q; b.fillRect(0, 0, 960, 540);
+  b.fillStyle = '#12151b'; b.fillRect(60, 40, 230, 290); q = b.createLinearGradient(0, 50, 0, 320); q.addColorStop(0, '#1d2f55'); q.addColorStop(1, '#3f6488'); b.fillStyle = q; b.fillRect(72, 52, 206, 266); b.fillStyle = '#12151b'; b.fillRect(172, 52, 7, 266); b.fillRect(72, 180, 206, 7);
+  b.fillStyle = '#2a1c14'; b.fillRect(0, 400, 960, 140); q = b.createLinearGradient(0, 400, 0, 540); q.addColorStop(0, '#6b432a'); q.addColorStop(1, '#24160e'); b.fillStyle = q; b.fillRect(0, 404, 960, 136);
+  b.fillStyle = '#241a14'; b.fillRect(730, 215, 10, 190); b.fillRect(700, 398, 70, 10); q = b.createLinearGradient(0, 110, 0, 220); q.addColorStop(0, '#ffe2ad'); q.addColorStop(1, '#fffdf2'); b.fillStyle = q; b.beginPath(); b.moveTo(695, 110); b.lineTo(775, 110); b.lineTo(812, 220); b.lineTo(658, 220); b.fill();
+  b.fillStyle = '#0d0d0d'; b.fillRect(370, 150, 236, 250); ['#735244', '#c29682', '#627a9d', '#576c43', '#8580b1', '#67bdaa', '#d67e2c', '#505ba6', '#c15a63', '#5e3c6c', '#9dbc40', '#e0a32e'].forEach((x, i) => { b.fillStyle = x; b.fillRect(382 + (i % 4) * 54, 162 + Math.floor(i / 4) * 54, 48, 48); });
+  for (let i = 0; i < 12; i++) { const v = Math.round(i / 11 * 255); b.fillStyle = `rgb(${v},${v},${v})`; b.fillRect(382 + i * 17.700, 326, 17.700, 30); } for (let i = 0; i < 53; i++) { b.fillStyle = i % 2 ? '#fff' : '#000'; b.fillRect(382 + i * 4, 364, 4, 26); }
+  addCam(s); const tick = () => {
+    if (!s.live) return; const t = performance.now() / 1000 + turn * 5, z = 1 + (turn % 3) * .35; if (c.height !== H()) c.height = H(); g.filter = `brightness(${d.gain()})`; if (S.gate) { g.drawImage(base, 0, 0, 960, 4, 0, 0, 960, 60); g.drawImage(base, 0, 530, 960, 10, 0, 580, 960, 60); }
+    g.drawImage(base, Math.sin(t / 3) * 3 - 6 - (z - 1) * 480, Math.cos(t / 2.300) * 2 - 4 - (z - 1) * 270 + (H() - 540) / 2, 972 * z, 548 * z); g.filter = 'none';
+    s.frame(c, 960, H()); setTimeout(tick, S.quality === 'fast' ? 20 : 40);
+  }; tick();
+}
+
+/* ------------------------------------------------- phones and webcam out --
+   The Mac publishes what it shows; phones and the clean output draw it, and
+   phones send button presses back. */
+let sentLook = '';
+let pubT = 0; function publish() { if (!control || ios || pubT) return; pubT = setTimeout(() => { pubT = 0;
+  const l = look(); sentLook = l;
+  api('state', {}, { method: 'POST', body: JSON.stringify({ active: active && active.id, grid, look: l, flip: S.outFlip, fill: S.outFill, cams: cams.map(s => ({ id: s.id, name: s.name, kind: s.kind, note: s.note, rolling: rolling(s), cam: s.cam && { kind: s.cam.kind, params: s.cam.params, can: Object.keys(EX).filter(k => s.cam.can(k)), battery: s.cam.battery, media: s.cam.media && { recordableTime: s.cam.media.recordableTime } } })) }) }).catch(() => {}); }, 60); }
+async function relay(s, img, w, h) {
+  if (ios || s.sending || performance.now() - (s.sentAt || 0) < (s.viewers ? (S.quality === 'fast' ? 15 : 30) : 1000)) return;
+  s.sending = true; s.sentAt = performance.now();
+  try {
+    let body; if (s.viewers) {
+      const [mw, q] = { fast: [640, .6], mid: [1280, .8], high: [1920, .9] }[S.quality], rw = Math.min(mw, w), rh = Math.round(rw * h / w), r = s.relay || (s.relay = el('canvas')); if (r.width !== rw || r.height !== rh) { r.width = rw; r.height = rh; }
+      r.getContext('2d', { willReadFrequently: true, alpha: false }).drawImage(img, 0, 0, rw, rh); /* toBlob waits for idle time and stalls */ const j = atob(r.toDataURL('image/jpeg', q).split(',')[1]); body = Uint8Array.from(j, c => c.charCodeAt(0));
+    }
+    s.viewers = +(await api('push', { sid: s.id }, { method: 'POST', body })).headers.get('X-Viewers') || 0;
+  } catch (e) { /* helper gone */ } s.sending = false;
+}
+async function commands() {
+  for (;;) try {
+    const r = await api('cmds'); if (r.status === 204) continue; const c = await r.json(), s = cams.find(x => x.id === c.sid); if (!s) continue;
+    if (c.op === 'roll') roll(s); else if (c.op === 'shoot') shoot(s); else if (s.cam && c.op === 'set' && s.cam.can(c.k)) act(s.cam.set(c.k, c.v)); else if (s.cam && c.op === 'step' && s.cam.can(c.k)) act(s.cam.step(c.k, c.v > 0 ? 1 : -1));
+  } catch (e) { await sleep(2000); }
+}
+class Remote { // a camera held by the Mac, seen from a phone
+  constructor(s, d) { this.s = s; this.take(d); } take(d) { Object.assign(this, d.cam || { params: {}, can: [] }); this.kindOf = this.kind; this.list = this.can; this.can = k => (this.list || []).includes(k); this.recording = d.rolling; }
+  send(o) { return api('cmd', { b: enc({ sid: this.s.id, ...o }) }); } set(k, v) { this.params[k].value = v; return this.send({ op: 'set', k, v }); } step(k, v) { return this.send({ op: 'step', k, v }); } record() { return this.send({ op: 'roll' }); } photo() { return this.send({ op: 'shoot' }); } async close() {}
+}
+async function follow() {
+  let v = '';
+  for (;;) {
+    try {
+      const r = await api('state', { v }); if (r.status !== 204) {
+        v = r.headers.get('X-Seq'); const st = await r.json() || { cams: [] }; outState = st;
+        const want = OUT ? st.cams.filter(c => c.id === st.active) : st.cams; for (const s of [...cams]) if (!want.some(c => c.id === s.id)) dropCam(s);
+        for (const d of want) { let s = cams.find(x => x.id === d.id); if (!s) { s = new Source(d.name, d.kind); s.id = d.id; s.remote = true; s.cam = new Remote(s, d); addCam(s); pull(s); if (!OUT && want.length > 1) grid = true; } else s.cam.take(d); }
+        if (OUT) applyLut(); if (!cams.length) { $('#monitor').hidden = true; $('#start').hidden = OUT; $('#lead').textContent = 'Connect a camera on your Mac. The picture will appear here.'; } else paintAll();
+      } else if (active && performance.now() - active.last > 4000 && !toastOn) $('#msg').textContent = 'Waiting for your Mac';
+    } catch (e) { $('#msg').textContent = $('#lead').textContent = 'Can’t reach the Mac. Check that both are on the same Wi-Fi.'; }
+    await sleep(500);
+  }
+}
+
+/* -------------------------------------------------------------- start -- */
+const pick = (t, d, fn, q) => el('button', { className: 'pick' + (q ? ' quiet' : ''), onclick: fn }, el('b', {}, t), el('span', {}, d));
+let looking = 0;
+function home() {
+  looking++; $('#lead').textContent = cams.length ? 'Add another camera.' : 'Connect a camera.'; $('#steps').hidden = true; $('#choices').hidden = false; $('#found').hidden = false; $('#found').replaceChildren();
+  const phone = web && !navigator.usb;
+  $('#choices').replaceChildren(
+    ...(web ? [pick(phone ? 'This device’s camera' : 'HDMI or webcam', phone ? 'Use the camera in this phone or tablet' : 'Any camera, through a capture card or as a webcam', cableSteps),
+      phone ? null : pick('USB cable, full control', 'Sony, in Chrome or Edge. Picture, shutter, iris, ISO, record and photos', usbSteps),
+      pick('Try it without a camera', 'A test scene with every tool working', startDemo),
+      pick('Library', 'Photos and recordings', () => openLibrary(), true),
+      pick('Camera on Wi-Fi?', phone ? 'Websites can’t reach cameras on Wi-Fi. See the Mac and iPhone apps' : 'Websites can’t reach cameras on Wi-Fi. Get the Mac app', appSteps, true), cams.length ? el('button', { className: 'plain', onclick: back }, 'Back to monitor') : null] : [
+    pick('USB cable, full control', 'Sony. Picture, shutter, iris, ISO, record and photos', usbSteps),
+    pick('Wi-Fi, older Sony', 'A7S, A7 and A7 II series, A6000 to A6500, RX, QX and action cameras', wifiSteps),
+    pick('Wi-Fi, newer Sony', 'Cameras with PC Remote over Wi-Fi', ipSteps),
+    pick('Wi-Fi, Canon', 'EOS and PowerShot cameras with Camera Control API', canonSteps),
+    ios ? null : pick('HDMI or webcam', 'Any camera, through a capture card or as a webcam', cableSteps),
+    pick(cams.some(c => c.kind === 'demo') ? 'Add another test scene' : 'Try it without a camera', 'A test scene with every tool working', startDemo, true),
+    pick('Library', 'Photos and recordings', () => openLibrary(), true),
+    cams.length ? el('button', { className: 'plain', onclick: back }, 'Back to monitor') : ios ? null : el('button', { className: 'plain', onclick: async () => { await api('quit').catch(() => {}); document.body.replaceChildren(el('p', { id: 'lead', style: 'padding:40px;text-align:center' }, 'A7S Monitor has quit. You can close this tab.')); } }, 'Quit A7S Monitor')]).filter(Boolean));
+  search(looking);
+}
+const back = () => { looking++; $('#start').hidden = true; $('#monitor').hidden = false; paintAll(); };
+async function search(my) { // anything reachable shows up by itself
+  while (my === looking && !$('#start').hidden) {
+    try {
+      const list = await (await api('find')).json(); if (my !== looking) return;
+      const taken = new Set(cams.map(c => c.at)), fresh = list.filter(f => !taken.has(f.kind + f.addr)), key = JSON.stringify(fresh), box = $('#found');
+      if (box.key !== key || !box.children.length) { box.key = key; box.replaceChildren(...(fresh.length ? [el('h2', {}, 'Found'), ...fresh.map(f => { const err = el('p', { className: 'err', role: 'alert' }), b = pick(f.name, { usb: 'USB cable', sony: 'Wi-Fi', ptp: 'Wi-Fi, PC Remote', canon: 'Wi-Fi' }[f.kind] + (f.kind === 'usb' ? '' : ', ' + f.addr), async () => { b.disabled = true; err.textContent = 'Connecting'; try { await join(f); err.textContent = ''; } catch (e) { err.textContent = why(e); if (e.message === 'needs-login') ipSteps(f.addr); } b.disabled = false; }); return el('div', {}, b, err); })] : [])); }
+    } catch (e) { /* helper busy */ } await sleep(4000);
+  }
+}
+async function join(f) {
+  const n = cams.length;
+  if (f.kind === 'usb') await connectPtp({ kind: 'usb', addr: f.addr }, f.name); else if (f.kind === 'sony') await connectSony(f.url, f.name); else if (f.kind === 'canon') await connectCanon(f.url, f.name); else await connectPtp({ kind: 'ip', addr: f.addr }, f.name);
+  if (cams.length > n) cams[cams.length - 1].at = f.kind + f.addr; looking++;
+}
+const li = (...k) => el('li', {}, ...k), path = t => el('span', { className: 'path' }, t);
+function steps(title, list, label, go, ...more) {
+  looking++; const err = el('p', { className: 'err', role: 'alert' }), b = el('button', { className: 'go' }, label);
+  b.onclick = async () => { b.disabled = true; b.textContent = 'Connecting'; err.textContent = ''; try { await go(); } catch (e) { err.textContent = why(e); } b.disabled = false; b.textContent = label; };
+  $('#lead').textContent = title; $('#choices').hidden = $('#found').hidden = true; $('#steps').hidden = false; $('#steps').replaceChildren(el('ol', {}, ...list), ...more, err, b, el('button', { className: 'plain', onclick: home }, 'Back')); $('#start').scrollTop = 0;
+}
+function why(e) {
+  const m = String(e.message || e);
+  if (web && /^USB error/.test(m)) return 'The camera did not answer. Check that USB Connection is set to PC Remote, then unplug and plug in again.';
+  if (m === 'no-camera') return 'No camera found. Check that Smart Remote is open on the camera and this device is on the DIRECT- network. If ' + (ios ? 'iOS' : 'macOS') + ' asks to allow local network access, allow it, then try again.';
+  if (m === 'needs-login') return 'This camera asks for its user name and password. Enter them below.';
+  if (e.name === 'NotAllowedError') return 'Camera access is blocked. Allow the camera for this page, then try again.';
+  if (e.name === 'NotReadableError') return 'Another app is using this video source. Close it, then try again.';
+  if (/^USB error/.test(m)) return 'The camera did not answer. Check that USB Connection is set to PC Remote, then unplug and plug in again.';
+  return m;
+}
+function appSteps() {
+  steps('Get the app', [li(el('b', {}, 'Mac: '), 'download it, unzip it and open it. macOS blocks it the first time: open System Settings, Privacy & Security, scroll down and choose Open Anyway. It needs a Mac with Apple silicon.'), li(el('b', {}, 'iPhone: '), 'the app has to be built and signed with your own Apple ID. The project page explains how. Until then, your iPhone can watch through the Mac app.')], 'Download for Mac', async () => { location.href = MACAPP; }, el('p', {}, el('a', { href: REPO, target: '_blank', rel: 'noopener', style: 'color:var(--on)' }, 'Project page on GitHub')));
+}
+function wifiSteps() {
+  steps('Older Sony over Wi-Fi', [
+    li('On the camera, open ', path('MENU, Application, Application List, Smart Remote'), '. It may be called Smart Remote Embedded. Cameras without that menu: turn on ', path('Ctrl w/ Smartphone'), '.'),
+    li(ios ? 'On this device, open Settings, Wi-Fi' : 'On this Mac, open the Wi-Fi menu', ' and join the network that starts with DIRECT-. The password is on the camera screen.'),
+    li('Come back here and connect.')], 'Connect', () => connectSony('', 'Sony'));
+}
+function usbSteps() {
+  steps('Full control over USB', [li('On the camera, set ', path('MENU, Setup, USB Connection, PC Remote'), '.'), li('Plug the camera into this ', ios ? 'device. Lightning iPhones need Apple’s Lightning to USB 3 Camera Adapter.' : 'computer. Quit Photos, Image Capture and Imaging Edge if they are open.'), li('Turn the camera on, then connect.' + (web ? ' Your browser asks which camera to use.' : ''))], 'Connect', () => connectPtp({ kind: 'usb', addr: '' }, 'Sony USB'), el('p', {}, 'Older cameras, the A7S included, may send photos only to the app in this mode and not to the card. They are saved to your library.'));
+}
+function ipSteps(addr) {
+  const f = (ph, o) => el('input', { className: 'field', placeholder: ph, 'aria-label': ph, autocomplete: 'off', spellcheck: false, ...o }), a = f('Camera address, such as 192.168.1.40', { value: typeof addr === 'string' ? addr : '', inputMode: 'decimal' }), u = f('User name, if the camera has one', { value: S.user, autocapitalize: 'off' }), p = f('Password', { type: 'password' }), ask = el('div', {});
+  const go = async print => { const ip = a.value.trim(); if (!/^\d+\.\d+\.\d+\.\d+$/.test(ip)) throw new Error('Enter the camera’s address. It is under Network, Wi-Fi, on the camera.'); S.user = u.value.trim(); save(); ask.replaceChildren();
+    try { await connectPtp({ kind: 'ip', addr: ip, user: S.user, pass: p.value, print: print || S.prints[ip] || '' }, 'Sony ' + ip.split('.').pop()); looking++; }
+    catch (e) { const m = /fingerprint (SHA256:\S+)/.exec(e.message); if (!m) throw e; const was = S.prints[ip]; ask.replaceChildren(el('p', {}, was ? 'This camera’s fingerprint has changed. Only continue if the camera was reset. It now shows:' : 'Check that the camera shows the same fingerprint, next to its password:'), el('code', {}, m[1]), el('div', { className: 'chips' }, chip('It matches', true, async () => { S.prints[ip] = m[1]; save(); try { await go(m[1]); } catch (x) { ask.replaceChildren(el('p', { className: 'err' }, why(x))); } }))); } };
+  steps('Newer Sony over Wi-Fi', [li('Put the camera on the same Wi-Fi as this ', ios ? 'device' : 'Mac', ', under ', path('MENU, Network, Wi-Fi'), '.'), li('Turn on ', path('Network, PC Remote Function, PC Remote'), ' and set the connection method to Wi-Fi Access Point.'), li('The first time, choose ', path('PC Remote Function, Pairing'), ' and press OK on the camera when this app asks.'), ios ? li('If the camera has ', path('Access Authen. Settings'), ', turn it off. This app can’t sign in to it yet.') : li('If the camera has ', path('Access Authen. Info'), ', enter the user name and password it shows.')], 'Connect', () => go(), a, ...(ios ? [] : [u, p]), ask);
+}
+function canonSteps() {
+  const a = el('input', { className: 'field', placeholder: 'Address on the camera, such as 192.168.1.2:8080', 'aria-label': 'Camera address', autocomplete: 'off' });
+  steps('Canon over Wi-Fi', [li('Camera Control API has to be switched on once with Canon’s free activation tool, from their developer programme.'), li('On the camera, open the Wi-Fi menu, choose ', path('Camera Control API'), ' and connect to the same network as this ', ios ? 'device.' : 'Mac.'), li('Enter the address shown on the camera.')], 'Connect', async () => { const m = /^(?:http:\/\/)?(\d+\.\d+\.\d+\.\d+)(?::(\d+))?/.exec(a.value.trim()); if (!m) throw new Error('Enter the address shown on the camera.'); await connectCanon(`http://${m[1]}:${m[2] || 8080}/ccapi`, 'Canon'); }, a);
+}
+async function cableSteps() {
+  const sel = el('select', { 'aria-label': 'Video source' }), hint = el('p', {});
+  const fill = async ask => {
+    if (!navigator.mediaDevices) throw new Error('This browser can’t use cameras. Open this page in Chrome or Safari.');
+    if (ask) (await navigator.mediaDevices.getUserMedia({ video: true })).getTracks().forEach(t => t.stop());
+    const d = (await navigator.mediaDevices.enumerateDevices()).filter(x => x.kind === 'videoinput' && x.label), old = sel.value;
+    sel.replaceChildren(...d.map(x => el('option', { value: x.deviceId }, x.label))); const best = d.find(x => x.deviceId === old) || d.find(x => /sony|imaging edge|hdmi|cam ?link|capture|usb video/i.test(x.label)) || d[0]; if (best) sel.value = best.deviceId; sel.hidden = !d.length; return d.length;
+  };
+  steps(web && !navigator.usb ? 'This device’s camera' : 'HDMI or webcam', web && !navigator.usb ? [li('Allow the camera when your browser asks.'), li('Pick a camera below and connect. An iPad can also use a USB-C capture card.')] : [li(el('b', {}, 'HDMI: '), 'plug the camera into an HDMI capture card, and the card into the ' + (web ? 'computer' : 'Mac') + '. This gives the sharpest picture.'), li(el('b', {}, 'Webcam: '), 'any webcam works, and so does Sony’s free Imaging Edge Webcam over USB.'), li('Pick it below and connect.')], 'Connect', async () => { if (!sel.value) { if (!await fill(true)) throw new Error('No video source found. Check the cable, then try again.'); if (sel.options.length > 1) throw new Error('Pick your camera in the list, then connect.'); } await connectCable(sel.value, sel.selectedOptions[0].textContent.replace(/\s*\(.*/, '')); }, sel, hint);
+  sel.hidden = true; try { await fill(false); if (sel.hidden) await fill(true); navigator.mediaDevices.ondevicechange = () => fill(false).catch(() => {}); } catch (e) { hint.textContent = why(e); hint.className = 'err'; }
+}
+$('#cams').onclick = () => camSheet();
+function camSheet() {
+  const tick = (k, t) => el('label', { className: 'tick' }, el('input', { type: 'checkbox', checked: S[k], onchange: e => { S[k] = e.target.checked; save(); } }), t);
+  open(head('Cameras'), ...cams.map(s => el('div', { className: 'row' }, el('button', { 'aria-pressed': s === active, onclick: () => { select(s); grid = false; paintAll(); closeSheet(); } }, s.name), control ? el('button', { onclick: () => { dropCam(s); cams.length ? camSheet() : closeSheet(); } }, 'Disconnect') : null)),
+    el('div', { className: 'chips' }, control ? chip('Add camera', false, () => { closeSheet(); $('#start').hidden = false; home(); }) : null, cams.length > 1 ? chip('Show all', grid, () => { grid = !grid; paintAll(); closeSheet(); }) : null),
+    ...(control ? [tick('auto', 'Copy new photos and clips to the library'), tick('proxy', 'Keep a preview copy while the camera records')] : []), cams.length > 1 ? el('p', {}, 'When all cameras are showing, Record and Photo work on every camera together.') : null);
+}
+$('#share').onclick = shareSheet;
+async function shareSheet() {
+  try { info = await (await api('info')).json(); } catch (e) { return; }
+  const u = info.links[0], out = location.href.split(/[?#]/)[0] + '?out=1', kids = [head('Share')];
+  const tick = (k, t) => el('label', { className: 'tick' }, el('input', { type: 'checkbox', checked: S[k], onchange: e => { S[k] = e.target.checked; save(); publish(); } }), t);
+  kids.push(el('h3', {}, 'Webcam'), el('p', {}, 'Use this camera, with your look, in Zoom, Meet, Teams or a stream.'), web ? el('ol', {}, li('Open the clean window. Keep this one open too.'), li('In your call, share that window. Or in OBS (free), add it as a Window Capture and press Start Virtual Camera.')) : el('ol', {}, li('In OBS (free), add a Browser source with this address, 1920 by 1080:'), li('Press Start Virtual Camera.'), li('Choose OBS Virtual Camera in your call.')), web ? null : el('code', {}, out), tick('outFill', 'Fill the 16:9 frame'), tick('outFlip', 'Mirror'),
+    el('div', { className: 'chips' }, web ? null : chip('Copy address', false, async e => { try { await navigator.clipboard.writeText(out); e.target.textContent = 'Copied'; } catch (x) { e.target.textContent = 'Select it above to copy'; } }), chip('Open clean window', false, () => window.open(out, 'a7s-out', 'width=1280,height=720'))));
+  if (web) return open(...kids, el('h3', {}, 'Phone or tablet'), el('p', {}, 'Watching this camera from your phone needs the Mac app.'), el('div', { className: 'chips' }, chip('Get the app', false, () => { closeSheet(); $('#start').hidden = false; home(); appSteps(); })));
+  kids.push(el('h3', {}, 'Phone or tablet'));
+  if (!u) kids.push(el('p', {}, 'This Mac is not on a network that a phone can join.')); else {
+    const q = qrcode(0, 'M'); q.addData(u); q.make(); const box = el('div', { id: 'qr' }); box.innerHTML = q.createSvgTag({ cellSize: 4, margin: 0, scalable: true });
+    kids.push(el('p', {}, 'Put your phone on the same Wi-Fi as this Mac, then scan this with its camera.'), box, el('code', {}, u), el('p', {}, 'In Safari, use Share, Add to Home Screen for a full-screen monitor. If the Mac is on a camera’s own Wi-Fi, your phone usually can’t join it too.'), el('p', {}, 'Anyone with this link on your network can watch, open your library and press record while A7S Monitor is open.'));
+  }
+  open(...kids);
+}
+window.__test = { S, get cams() { return cams; }, get active() { return active; }, get grid() { return grid; }, connectSony, connectPtp, connectCanon };
+if (stopped) { $('#lead').textContent = 'The A7S Monitor app has stopped. Open it again.'; return; }
+if (control && !ios) { setInterval(() => api('info').catch(() => {}), 30000); commands(); publish(); }
+$('#share').hidden = !(control && !ios); paintTools();
+if (viewer) follow(); else home();
+})();

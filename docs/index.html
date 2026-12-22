@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="A7S Monitor">
+<meta name="theme-color" content="#0b0b0b">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="icon" href="icon.png">
+<title>A7S Monitor</title>
+<link rel="manifest" href="manifest.json">
+<meta name="description" content="A free field monitor for Sony cameras: zebras, focus peaking, false color, scopes, LUTs and camera control in your browser.">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<main id="monitor" hidden>
+  <header id="top">
+    <span class="grp"><button id="cams">Cameras</button><button id="lib">Library</button></span>
+    <span id="info"></span>
+    <span class="grp"><button id="qual"></button><button id="share" hidden>Share</button></span>
+  </header>
+  <section id="stage" aria-label="Camera picture">
+    <canvas id="view"></canvas>
+    <canvas id="over"></canvas>
+    <canvas id="scope" hidden></canvas>
+    <p id="msg" role="status"></p>
+    <button id="arrived" hidden></button>
+  </section>
+  <section id="opts" hidden></section>
+  <section id="expo" aria-label="Exposure"></section>
+  <nav id="tools" aria-label="Monitor tools"></nav>
+</main>
+
+<section id="start">
+  <div class="inner">
+    <h1>A7S Monitor</h1>
+    <p id="lead"></p>
+    <div id="found"></div>
+    <div id="choices"></div>
+    <div id="steps" hidden></div>
+  </div>
+</section>
+
+<section id="library" hidden>
+  <header><h1>Library</h1><button class="chip" id="libdone">Done</button></header>
+  <div id="card"></div>
+  <div id="grid"></div>
+</section>
+<div id="viewer" hidden></div>
+<div id="sheet" hidden><div class="panel" role="dialog" aria-modal="true"></div></div>
+<input id="lutfile" type="file" hidden>
+<script src="core.js"></script>
+<script src="qr.js"></script>
+<script src="gl.js"></script>
+<script src="host.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
