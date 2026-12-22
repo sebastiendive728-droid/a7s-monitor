@@ -1,0 +1,19 @@
+# Builds the small USB pairing tool used by the Mac app.
+name: Build pairing tool
+on:
+  workflow_dispatch:
+  push: { paths: ['mac/pair/**', '.github/workflows/pair.yml'] }
+permissions: { contents: read }
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          brew install libusb
+          P=$(brew --prefix libusb)
+          clang -O2 -Wall -mmacosx-version-min=13.0 -I$P/include/libusb-1.0 mac/pair/pair.c $P/lib/libusb-1.0.a -framework IOKit -framework CoreFoundation -framework Security -o pair
+          codesign --force --sign - pair && file pair && otool -L pair
+          ./pair 00000000000000000000000000000000 || true
+      - uses: actions/upload-artifact@v4
+        with: { name: pair, path: pair }
