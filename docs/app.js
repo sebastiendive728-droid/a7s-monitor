@@ -1,6 +1,6 @@
 (async function () {
 'use strict';
-const $ = s => document.querySelector(s), { WifiCamera, PtpCamera, CanonCamera, CardReader, Steady, sleep } = Core, VERSION = '3.2';
+const $ = s => document.querySelector(s), { WifiCamera, PtpCamera, CanonCamera, CardReader, Steady, sleep } = Core, VERSION = '3.3';
 const el = (tag, props = {}, ...kids) => { const e = document.createElement(tag); for (const k in props) k in e && k !== 'list' ? e[k] = props[k] : e.setAttribute(k, props[k]); e.append(...kids.filter(x => x != null)); return e; };
 
 /* ---------------------------------------------------------------- host --
@@ -65,7 +65,7 @@ applyLut();
 class Source {
   constructor(name, kind) { this.id = 's' + (viewer ? '' : Date.now().toString(36)) + nextId++; this.name = name; this.kind = kind; this.w = 16; this.h = 9; this.last = performance.now(); this.n = 0; this.fps = 0; this.live = true; this.note = 'Waiting for picture'; }
   frame(img, w, h) {
-    if (!this.live) return;
+    if (!this.live || this.cam && this.cam.lost) return;
     if (w !== this.w || h !== this.h) { this.w = w; this.h = h; layout(); }
     this.settle(img); G.upload(this.id, img, w, h); this.last = performance.now(); this.n++; dirty = true; if (this.note) { this.note = ''; if (grid) layout(); }
     if (this === active && S.scope && this.last - lastScope > (S.quality === 'fast' ? 200 : 90)) { lastScope = this.last; sctx.drawImage(img, 0, 0, 240, 135); drawScope(); }
@@ -272,7 +272,7 @@ function expoOpts(k) {
 function changed(s) {
   if (!cams.includes(s)) return; const c = s.cam;
   if (control && c && S.preview && s.kind !== 'demo') { if (c.recording && !s.was && !s.rec) startRec(s, 'Preview'); if (!c.recording && s.was && s.rec && s.rec.proxy) s.rec.stop(); }
-  s.was = !!(c && c.recording); if (c && c.lost && s.kind !== 'wifi') s.note = 'Connection lost. Disconnect it, then connect again.';
+  s.was = !!(c && c.recording); if (c && c.lost && s.kind !== 'wifi' && !(ios && s.usb && /^The camera/.test(s.note))) s.note = ios && s.usb ? 'Connection lost. Check the cable and that the camera is on. The picture comes back by itself.' : 'Connection lost. Disconnect it, then connect again.';
   if (s === active) { if (!toastOn && s.note) $('#msg').textContent = s.note; } paintExpo(); showInfo(); if (grid) layout(); publish();
 }
 let recAt = 0;
@@ -518,7 +518,7 @@ async function connectSony(url, name) {
   } })();
 }
 async function connectPtp(o, name) {
-  const s = new Source(name || 'Sony', 'ptp'); const who = await (await api('open', { b: enc({ sid: s.id, ...o }) })).json(); if (who.name) s.name = who.name;
+  const s = new Source(name || 'Sony', 'ptp'); s.usb = o.kind === 'usb'; const who = await (await api('open', { b: enc({ sid: s.id, ...o }) })).json(); if (who.name) s.name = who.name;
   s.cam = new PtpCamera(host, s.id, () => changed(s), taker(s));
   try { await s.cam.connect({ quality: S.quality, onFrame: j => s.jpeg(j).catch(() => {}) }); } catch (e) { s.cam.close(); throw e; }
   addCam(s); changed(s);
@@ -626,6 +626,7 @@ function home() {
     ...(handheld ? [pick(`This ${thing}’s camera`, 'Zebras, peaking, looks and recording, right here', async e => { const b = e.currentTarget; b.disabled = true; try { await ownCamera(); looking++; } catch (x) { $('#lead').textContent = why(x); } b.disabled = false; }),
       navigator.usb ? pick('USB cable, full control', 'Sony. Picture, shutter, iris, ISO, record and photos', usbSteps) : null,
       pick('Get A7S clips', 'Bring in full-quality clips after shooting', () => receiveSheet()),
+      thing === 'iPhone' ? pick('A7S on a USB cable', 'Install the iPhone app. No Mac needed on iOS 27', () => { location.href = 'iphone/'; }) : null,
       pick('A7S live picture', 'Through your Mac, shown here', appSteps),
       pick('Media', 'Photos and recordings', () => openLibrary(), true),
       pick('Try it without a camera', 'A test scene with every tool working', startDemo, true), cams.length ? el('button', { className: 'plain', onclick: back }, 'Back to monitor') : null] : web ? [pick(phone ? 'This device’s camera' : 'HDMI or webcam', phone ? 'Use the camera in this phone or tablet' : 'Any camera, through a capture card or as a webcam', cableSteps),
@@ -654,10 +655,37 @@ async function search(my) { // anything reachable shows up by itself
     } catch (e) { /* helper busy */ } await sleep(4000);
   }
 }
-async function join(f) {
+let joining = false;
+async function join(f) { if (joining) return; joining = true; try { await joinNow(f); } finally { joining = false; } }
+async function joinNow(f) {
   const n = cams.length;
   if (f.kind === 'usb') await connectPtp({ kind: 'usb', addr: f.addr }, f.name); else if (f.kind === 'sony') await connectSony(f.url, f.name); else if (f.kind === 'canon') await connectCanon(f.url, f.name); else await connectPtp({ kind: 'ip', addr: f.addr }, f.name);
   if (cams.length > n) cams[cams.length - 1].at = f.kind + f.addr; looking++;
+}
+/* On the iPhone a cable is enough: the picture opens when the camera is plugged in, and comes
+   back after the cable was loose, the camera slept or the app was in the background. */
+const released = new Set(); // disconnected by hand: leave alone until it is plugged in again
+async function watchCable() {
+  const tries = {}, said = $('#cable');
+  for (;; await sleep(1000)) {
+    if (document.hidden) continue;
+    let list; try { list = await (await api('find', { only: 'usb' })).json(); } catch (e) { continue; }
+    const here = new Set(list.map(f => f.kind + f.addr));
+    for (const k in tries) if (!here.has(k)) delete tries[k]; for (const k of [...released]) if (!here.has(k)) released.delete(k);
+    if (!list.length) said.textContent = '';
+    for (const f of list) {
+      const at = f.kind + f.addr, old = cams.find(c => c.usb && c.cam.lost);
+      if (joining || released.has(at) || (tries[at] || 0) >= 3 || cams.some(c => c.usb && c !== old)) continue;
+      if (old && old.rec) old.rec.stop();
+      said.textContent = 'Camera found. Connecting.';
+      if (old) { await old.cam.close(); await sleep(700); }
+      try { await join(f); if (old) dropCam(old); tries[at] = 0; said.textContent = ''; }
+      catch (e) { // an answer that is a refusal means the wrong USB mode, so asking again is no use
+        tries[at] = /^USB error/.test(e.message) ? 3 : (tries[at] || 0) + 1;
+        if (tries[at] >= 3) { said.textContent = /^USB error/.test(e.message) ? 'The camera is plugged in, but not in PC Remote. Unplug it, set MENU, Setup, USB Connection to PC Remote, then plug it in again.' : why(e); if (old) { old.note = said.textContent; changed(old); } }
+      }
+    }
+  }
 }
 const li = (...k) => el('li', {}, ...k), path = t => el('span', { className: 'path' }, t);
 function steps(title, list, label, go, ...more) {
@@ -677,7 +705,7 @@ function why(e) {
 }
 function appSteps() {
   if (handheld) { const url = location.href.split(/[?#]/)[0]; return steps(`A7S live on this ${thing}`, [li('Your Mac connects to the camera, and this ', thing, ' shows the picture in ', apple ? 'Safari' : 'the browser', '. Nothing to install here.'), li('On your Mac, open this website, choose ', path('Camera on Wi-Fi?'), ' and download the Mac app.'), li('Connect the A7S in the Mac app. A USB cable is easiest, because the Mac stays on your own Wi-Fi.'), li('In the Mac app, open ', path('Menu, Share'), ` and scan the code with this ${thing}. Both must be on the same Wi-Fi.`)], 'Send this website to my Mac', async () => { try { if (navigator.share) await navigator.share({ url }); else { await navigator.clipboard.writeText(url); toast('Address copied.'); } } catch (e) { if (e.name !== 'AbortError') throw e; } }); }
-  steps('Get the app', [li(el('b', {}, 'Mac: '), 'download it, unzip it and open it. macOS blocks it the first time: open System Settings, Privacy & Security, scroll down and choose Open Anyway. It needs a Mac with Apple silicon.'), li(el('b', {}, 'iPhone: '), 'the app has to be built and signed with your own Apple ID. The project page explains how. Until then, your iPhone can watch through the Mac app.')], 'Download for Mac', async () => { location.href = MACAPP; }, el('p', {}, el('a', { href: REPO, target: '_blank', rel: 'noopener', style: 'color:var(--on)' }, 'Project page on GitHub')));
+  steps('Get the app', [li(el('b', {}, 'Mac: '), 'download it, unzip it and open it. macOS blocks it the first time: open System Settings, Privacy & Security, scroll down and choose Open Anyway. It needs a Mac with Apple silicon.'), li(el('b', {}, 'iPhone: '), 'open this website on the iPhone and choose ', path('A7S on a USB cable'), '.')], 'Download for Mac', async () => { location.href = MACAPP; }, el('p', {}, el('a', { href: REPO, target: '_blank', rel: 'noopener', style: 'color:var(--on)' }, 'Project page on GitHub')));
 }
 function wifiSteps() {
   steps('Older Sony over Wi-Fi', [
@@ -686,7 +714,7 @@ function wifiSteps() {
     li('Come back here and connect.')], 'Connect', () => connectSony('', 'Sony'));
 }
 function usbSteps() {
-  steps('Full control over USB', [li('On the camera, set ', path('MENU, Setup, USB Connection, PC Remote'), '.'), li('Plug the camera into this ', ios ? 'device. Lightning iPhones need Apple’s Lightning to USB 3 Camera Adapter.' : 'computer. Quit Photos, Image Capture and Imaging Edge if they are open.'), li('Turn the camera on, then connect.' + (web ? ' Your browser asks which camera to use.' : ''))], 'Connect', () => connectPtp({ kind: 'usb', addr: '' }, 'Sony USB'), el('p', {}, 'Older cameras, the A7S included, may send photos only to the app in this mode and not to the card. They are saved to your library.'));
+  steps('Full control over USB', [li('On the camera, set ', path('MENU, Setup, USB Connection, PC Remote'), '.'), li('Plug the camera into this ', ios ? 'device. Lightning iPhones need Apple’s Lightning to USB 3 Camera Adapter.' : 'computer. Quit Photos, Image Capture and Imaging Edge if they are open.'), li('Turn the camera on, then connect.' + (web ? ' Your browser asks which camera to use.' : ''))], 'Connect', () => join({ kind: 'usb', addr: '', name: 'Sony USB' }), el('p', {}, 'Older cameras, the A7S included, may send photos only to the app in this mode and not to the card. They are saved to your library.'));
 }
 function ipSteps(addr) {
   const f = (ph, o) => el('input', { className: 'field', placeholder: ph, 'aria-label': ph, autocomplete: 'off', spellcheck: false, ...o }), a = f('Camera address, such as 192.168.1.40', { value: typeof addr === 'string' ? addr : '', inputMode: 'decimal' }), u = f('User name, if the camera has one', { value: S.user, autocapitalize: 'off' }), p = f('Password', { type: 'password' }), ask = el('div', {});
@@ -718,7 +746,7 @@ async function cableSteps() {
 $('#cams').onclick = () => camSheet(); $('#menu').onclick = menuSheet;
 function camSheet() {
   const tick = (k, t) => el('label', { className: 'tick' }, el('input', { type: 'checkbox', checked: S[k], onchange: e => { S[k] = e.target.checked; save(); } }), t);
-  open(head('Cameras'), ...cams.map(s => el('div', { className: 'row' }, el('button', { 'aria-pressed': s === active, onclick: () => { select(s); grid = false; paintAll(); closeSheet(); } }, s.name), control ? el('button', { onclick: () => { dropCam(s); cams.length ? camSheet() : closeSheet(); } }, 'Disconnect') : null)),
+  open(head('Cameras'), ...cams.map(s => el('div', { className: 'row' }, el('button', { 'aria-pressed': s === active, onclick: () => { select(s); grid = false; paintAll(); closeSheet(); } }, s.name), control ? el('button', { onclick: () => { if (s.at) released.add(s.at); dropCam(s); cams.length ? camSheet() : closeSheet(); } }, 'Disconnect') : null)),
     el('div', { className: 'chips' }, control ? chip('Add camera', false, () => { closeSheet(); $('#start').hidden = false; home(); }) : null, cams.length > 1 ? chip('Show all', grid, () => { grid = !grid; paintAll(); closeSheet(); }) : null),
     ...(control ? [tick('auto', 'Copy new photos and clips to Media')] : []), cams.length > 1 ? el('p', {}, 'When all cameras are showing, Record and Photo work on every camera together.') : null);
 }
@@ -795,5 +823,5 @@ window.__test = { S, audio, paintAll, soundOn, report, setZoom, get zoom() { ret
 if (stopped) { $('#lead').textContent = 'The A7S Monitor app has stopped. Open it again.'; return; }
 if (control && !ios) { setInterval(() => api('info').catch(() => {}), 30000); commands(); publish(); }
 paintTools();
-if (viewer) follow(); else home(); if (control && !web) rxPoll();
+if (viewer) follow(); else home(); if (ios) watchCable(); if (control && !web) rxPoll();
 })();

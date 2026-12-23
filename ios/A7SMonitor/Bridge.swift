@@ -133,6 +133,7 @@ final class Bridge: NSObject, WKURLSchemeHandler, WKScriptMessageHandler, WKUIDe
             reply(200, "application/json", Data(#"{"app":"a7s-monitor","kind":"ios","viewer":false,"links":[],"mediaKey":"1","usb":true}"#.utf8), [:])
         case "find":
             usb.names { plugged in
+                if query["only"] == "usb" { return json(plugged) } // quick: no search of the Wi-Fi network
                 DispatchQueue.global().async { [session = self.session] in json(plugged + Finder.search(session)) }
             }
         case "rpc":

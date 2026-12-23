@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b0b0b">
+<meta name="description" content="Install A7S Monitor on an iPhone and use it as a monitor for a Sony A7S over a USB cable.">
+<link rel="icon" href="../icon.png">
+<title>A7S Monitor for iPhone</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:#0b0b0b;color:#ededed;font:17px/1.5 -apple-system,BlinkMacSystemFont,system-ui,"Helvetica Neue",Arial,sans-serif;-webkit-text-size-adjust:100%}
+main{max-width:600px;margin:0 auto;padding:36px max(20px,env(safe-area-inset-right)) 60px max(20px,env(safe-area-inset-left))}
+h1{font-size:32px;line-height:1.15;margin:0 0 10px;letter-spacing:-.01em}
+h2{font-size:21px;margin:40px 0 10px}
+p{margin:0 0 14px}.dim{color:#a0a0a0}
+ol{margin:0;padding:0;list-style:none;counter-reset:n}
+li{counter-increment:n;position:relative;padding:14px 0 14px 38px;border-top:1px solid #333}
+li::before{content:counter(n);position:absolute;left:4px;color:#ffc23d;font-weight:600}
+li p{margin:0 0 10px}li>:last-child{margin-bottom:0}
+a{color:#ffc23d}
+.go{display:block;text-align:center;background:#ffc23d;color:#0b0b0b;font-weight:600;text-decoration:none;border-radius:12px;padding:13px 16px;margin:0 0 10px}
+.go.second{background:#262626;color:#ededed}
+.path{color:#fff;font-weight:600}
+.tell{background:#161616;border:1px solid #333;border-radius:12px;padding:14px 16px;margin:20px 0 0}
+[hidden]{display:none}
+:focus-visible{outline:2px solid #ffc23d;outline-offset:2px}
+</style>
+</head>
+<body>
+<main>
+<h1>A7S Monitor for iPhone</h1>
+<p class="dim">Plug the A7S into your iPhone and see its picture, with zebras, peaking, scopes and LUTs. No Mac in between.</p>
+<p class="tell" id="ios">Check your iOS version in Settings, General, About. iOS 27 or later installs without a computer.</p>
+
+<h2>Install once</h2>
+<ol>
+<li><p>Get SideInstaller and follow its steps. It asks for an Apple ID, because Apple only lets signed apps run.</p><a class="go" href="https://sideinstaller.net/">Open sideinstaller.net</a><p class="dim">It is free and open source, but not made by Apple or by this project. Use a second Apple ID instead of your main one, and only get it from this address.</p></li>
+<li>In SideInstaller, choose <span class="path">Install SideStore</span>. SideStore keeps the monitor working from week to week.</li>
+<li><p>Add A7S Monitor to SideStore, then install it from there.</p><a class="go" href="sidestore://source?url=https%3A%2F%2Fgithub.com%2Fsebastiendive728-droid%2Fa7s-monitor%2Freleases%2Fdownload%2Fiphone%2Fsource.json">Add to SideStore</a><a class="go second" href="https://github.com/sebastiendive728-droid/a7s-monitor/releases/download/iphone/A7SMonitor.ipa">Download the app file instead</a></li>
+</ol>
+
+<h2>Every shoot</h2>
+<ol>
+<li>On the camera, set <span class="path">MENU, Setup, USB Connection, PC Remote</span>. It stays set.</li>
+<li>Open A7S Monitor and plug the camera in. The first time, allow access to the camera. The picture opens by itself.</li>
+</ol>
+
+<h2>Good to know</h2>
+<p>With a free Apple ID the app stops opening after 7 days. Press <span class="path">Refresh All</span> in SideStore once a week, and always before a shoot. A paid Apple developer account avoids that.</p>
+<p>The cable must carry data, not only power. iPhones with a Lightning port need Apple’s Lightning to USB 3 Camera Adapter.</p>
+<p>Over USB the A7S sends a small picture, 640 × 360. It is good for framing and exposure. For critical focus, use Zoom on the camera itself.</p>
+<p><a href="../">Back to the website</a></p>
+</main>
+<script>
+// Safari reports the iOS version as its own version; the number after "iPhone OS" is frozen.
+const v = /iPhone/.test(navigator.userAgent) && /Version\/(\d+)(?:\.(\d+))?/.exec(navigator.userAgent), box = document.getElementById('ios');
+if (v) {
+  const n = +v[1], m = +(v[2] || 0);
+  box.textContent = n >= 27 ? `This iPhone runs iOS ${n}. You can install everything here, without a computer.`
+    : n > 17 || n === 17 && m >= 4 ? `This iPhone runs iOS ${n}.${m}. Update to iOS 27 to install without a computer. Otherwise SideInstaller needs a pairing file made once on a computer.`
+    : `This iPhone runs iOS ${n}.${m}, which SideInstaller does not support. Update iOS first.`;
+}
+</script>
+</body>
+</html>

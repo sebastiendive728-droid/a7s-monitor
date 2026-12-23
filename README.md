@@ -4,7 +4,7 @@ A field monitor for Sony cameras (and others): zebras, focus peaking, false colo
 
 **Open it in your browser: https://sebastiendive728-droid.github.io/a7s-monitor/**
 
-The website does HDMI and webcams in any modern browser, and USB control of Sony cameras in Chrome or Edge on a computer or Android phone. Websites cannot reach cameras on Wi-Fi: for that, use the [Mac app](docs/A7S-Monitor-Mac.zip) or build the iPhone app.
+The website does HDMI and webcams in any modern browser, and USB control of Sony cameras in Chrome or Edge on a computer or Android phone. Websites cannot reach cameras on Wi-Fi: for that, use the [Mac app](docs/A7S-Monitor-Mac.zip) or the [iPhone app](#iphone-app).
 
 ## Connections
 
@@ -49,12 +49,16 @@ Open `A7S Monitor.app`. The first time, macOS will block it because it is not fr
 
 ## iPhone app
 
-With Xcode: open `ios/A7SMonitor.xcodeproj`, choose your Apple ID under Signing & Capabilities, plug in the phone and press Run. A free Apple ID works, but the app has to be reinstalled every 7 days.
+The A7S on a USB cable, with no Mac in between: **https://sebastiendive728-droid.github.io/a7s-monitor/iphone/**
 
-Without Xcode: push this folder to GitHub. The included workflow builds `A7SMonitor.ipa`, which a sideloading tool can sign with your Apple ID and install.
+Open that page on the iPhone. It has the install steps for your iOS version. Set the camera to PC Remote, plug it in, and the picture opens by itself.
+
+GitHub builds the app after every change on `main` and puts it in the [iphone release](https://github.com/sebastiendive728-droid/a7s-monitor/releases/tag/iphone), with `source.json` for SideStore. The app is unsigned: Apple requires each copy to be signed with an Apple ID, and with a free one the signature lasts 7 days.
+
+With Xcode: open `ios/A7SMonitor.xcodeproj`, choose your Apple ID under Signing & Capabilities, plug in the phone and press Run.
 
 ## For developers
 
-`web/` is the interface used everywhere. `site/` adds what the website needs, and `site/build.sh` assembles it into `docs/`, which GitHub Pages serves. `mac/` is the Go helper (`mac/build.sh`). Tests: `node --test test/core.test.js`, `go test ./mac`, `python3 test/site.py` (from `test/`), `python3 iphone.py`, `python3 receive.py` (Send to Smartphone and Send to Computer), then `go build -o out/linux ./mac && cd test && python3 e2e.py`.
+`web/` is the interface used everywhere. `site/` adds what the website needs, and `site/build.sh` assembles it into `docs/`, which GitHub Pages serves. `mac/` is the Go helper (`mac/build.sh`). Tests: `node --test test/core.test.js`, `go test ./mac`, `python3 test/site.py` (from `test/`), `python3 iphone.py`, `python3 cable.py` (the iPhone app with a pretend A7S on its cable), `python3 receive.py` (Send to Smartphone and Send to Computer), then `go build -o out/linux ./mac && cd test && python3 e2e.py`.
 
 Protocol notes: libgphoto2, Knallli/alpha2go, ImagingEdge4Linux, airmtp and sony-pm-alt. Libraries: FFmpeg via ffmpeg.wasm (GPL-2.0-or-later), web-noise-suppressor with GTCRN and RNNoise (MIT, BSD), purego (Apache 2.0), libusb (LGPL 2.1, unmodified, in the Mac app's Frameworks folder), golang.org/x/crypto (BSD), qrcode-generator by Kazuhiko Arase (MIT).

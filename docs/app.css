@@ -147,3 +147,4 @@ input[type=checkbox]{width:22px;height:22px;accent-color:var(--on)}
 #qr{background:#fff;padding:12px;border-radius:10px;width:220px;margin:12px 0}#qr svg{display:block;width:100%;height:auto}
 code{font:14px ui-monospace,Menlo,monospace;word-break:break-all;user-select:text;-webkit-user-select:text}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
+#cable{color:var(--on)}#cable:empty{display:none}

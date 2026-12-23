@@ -1,13 +1,28 @@
 # Builds the iPhone app on GitHub's Macs, so Xcode is not needed on yours.
+# On main it also replaces the file behind the install link.
 name: Build iPhone app
 on: [push, workflow_dispatch]
 permissions: { contents: read }
 jobs:
   build:
     runs-on: macos-15
+    env: { VERSION: "3.3.${{ github.run_number }}" }
     steps:
       - uses: actions/checkout@v4
-      - run: xcodebuild -project ios/A7SMonitor.xcodeproj -target A7SMonitor -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO SYMROOT="$PWD/build"
+      - run: xcodebuild -project ios/A7SMonitor.xcodeproj -target A7SMonitor -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="${{ github.run_number }}" SYMROOT="$PWD/build"
       - run: mkdir -p Payload && cp -R build/Release-iphoneos/A7SMonitor.app Payload/ && zip -qry A7SMonitor.ipa Payload
+      - run: python3 site/source.py A7SMonitor.ipa "$VERSION" "${{ github.run_number }}" > source.json
       - uses: actions/upload-artifact@v4
-        with: { name: A7SMonitor-ipa, path: A7SMonitor.ipa }
+        with: { name: A7SMonitor-ipa, path: "A7SMonitor.ipa\nsource.json" }
+  publish:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: A7SMonitor-ipa }
+      - run: |
+          gh release view iphone >/dev/null 2>&1 || gh release create iphone --target "$GITHUB_SHA" --title "A7S Monitor for iPhone" --notes "Install page: https://sebastiendive728-droid.github.io/a7s-monitor/iphone/"
+          gh release upload iphone A7SMonitor.ipa source.json --clobber

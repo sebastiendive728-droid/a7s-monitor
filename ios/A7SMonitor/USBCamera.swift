@@ -8,25 +8,34 @@ final class USBPort: NSObject, ICDeviceBrowserDelegate, ICCameraDeviceDelegate {
     private var cameras: [ICCameraDevice] = []
     private var opening: [ObjectIdentifier: (String?) -> Void] = [:]
     private var started = false
+    private var asking: [(String?) -> Void] = []
+    private var refused = false
     private(set) var copying: (busy: Bool, done: Int, total: Int, error: String) = (false, 0, 0, "")
     private var inUse = Set<ObjectIdentifier>()
 
     private func start(_ then: @escaping (String?) -> Void) {
         if started { return then(nil) }
+        asking.append(then)
+        guard asking.count == 1 else { return } // iOS is already asking
         browser.delegate = self
         browser.requestControlAuthorization { status in
             DispatchQueue.main.async {
-                guard status == .authorized else { return then("Allow camera access for A7S Monitor in Settings, then try again.") }
-                self.started = true
-                self.browser.start()
-                then(nil)
+                self.refused = status != .authorized
+                if !self.refused { self.started = true; self.browser.start() }
+                let waiting = self.asking
+                self.asking = []
+                waiting.forEach { $0(self.refused ? "Allow camera access for A7S Monitor in Settings, then try again." : nil) }
             }
         }
     }
 
-    /// Cameras plugged in right now. Does not ask for permission by itself.
+    /// Cameras plugged in right now. The first call starts watching the port, which
+    /// makes iOS ask for permission once; it never waits for that answer.
     func names(_ reply: @escaping ([[String: String]]) -> Void) {
-        DispatchQueue.main.async { reply(self.cameras.map { ["kind": "usb", "name": $0.name ?? "USB camera", "addr": Self.key($0)] }) }
+        DispatchQueue.main.async {
+            if !self.started, !self.refused, self.asking.isEmpty { self.start { _ in } }
+            reply(self.cameras.map { ["kind": "usb", "name": $0.name ?? "USB camera", "addr": Self.key($0)] })
+        }
     }
 
     private static func key(_ c: ICCameraDevice) -> String { String(UInt(bitPattern: ObjectIdentifier(c).hashValue), radix: 36) }
