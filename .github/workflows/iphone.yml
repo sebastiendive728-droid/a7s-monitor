@@ -5,7 +5,9 @@ on: [push, workflow_dispatch]
 permissions: { contents: read }
 jobs:
   build:
-    runs-on: macos-15
+    # GitHub's Macs are often all busy, so ask for three kinds; one finishing is enough.
+    strategy: { fail-fast: false, matrix: { mac: [macos-15, macos-15-intel, macos-26] } }
+    runs-on: ${{ matrix.mac }}
     env: { VERSION: "3.3.${{ github.run_number }}" }
     steps:
       - uses: actions/checkout@v4
@@ -13,16 +15,17 @@ jobs:
       - run: mkdir -p Payload && cp -R build/Release-iphoneos/A7SMonitor.app Payload/ && zip -qry A7SMonitor.ipa Payload
       - run: python3 site/source.py A7SMonitor.ipa "$VERSION" "${{ github.run_number }}" > source.json
       - uses: actions/upload-artifact@v4
-        with: { name: A7SMonitor-ipa, path: "A7SMonitor.ipa\nsource.json" }
+        with: { name: "A7SMonitor-${{ matrix.mac }}", path: "A7SMonitor.ipa\nsource.json" }
   publish:
-    if: github.ref == 'refs/heads/main'
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
     needs: build
     runs-on: ubuntu-latest
     permissions: { contents: write }
     env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
     steps:
       - uses: actions/download-artifact@v4
-        with: { name: A7SMonitor-ipa }
+        with: { path: built }
       - run: |
+          cd "$(ls -d built/* | head -1)" # stops here when no Mac was free
           gh release view iphone >/dev/null 2>&1 || gh release create iphone --target "$GITHUB_SHA" --title "A7S Monitor for iPhone" --notes "Install page: https://sebastiendive728-droid.github.io/a7s-monitor/iphone/"
           gh release upload iphone A7SMonitor.ipa source.json --clobber
